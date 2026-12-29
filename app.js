@@ -62,7 +62,20 @@ import {
   chatHistoryForAI,
 } from './js/store.js';
 import { AI_MODELS, DEFAULT_MODEL, chatReply, generateSituation, explainCard, testKey } from './js/ai.js';
-import { TTS_MODELS, DEFAULT_TTS_VOICE, TTS_VOICES, voiceLabel, ttsCacheKey, geminiTts } from './js/tts.js';
+import {
+  TTS_MODELS,
+  TTS_VOICE_REV,
+  DEFAULT_TTS_VOICE,
+  TTS_VOICES,
+  VOICE_GROUPS,
+  voicesByGender,
+  voiceLabel,
+  normalizeVoice,
+  partnerVoiceFor,
+  ttsCacheKey,
+  geminiTts,
+  geminiDialogueTts,
+} from './js/tts.js';
 import {
   speechSupported,
   getKhmerVoices,
@@ -77,7 +90,7 @@ import { makeListenQuestions, pickShadowCards, pickReviewIndices } from './js/qu
 import { icon } from './js/icons.js';
 
 const EXPLAIN_KEY = 'sala_explain_v1';
-const TTS_CACHE_NAME = 'sala-tts-v1';
+const TTS_CACHE_NAME = 'sala-tts-v2';
 const TTS_MEM_MAX = 24;
 const SAMPLE_SENTENCE = SENTENCES[0];
 
@@ -88,6 +101,7 @@ let audioEl = null;
 let audioFinish = null;
 let ttsSeq = 0;
 let ttsGeminiBroken = false;
+let ttsDialogueBroken = false;
 let ttsGeminiNoticeAt = 0;
 const ttsMem = new Map();
 
@@ -290,7 +304,7 @@ function stopVoice() {
   stopAudio();
 }
 
-function playAudioUrl(url, seq, playbackRate = 1) {
+function playAudioUrl(url, seq, playbackRate = 1, onTime) {
   return new Promise((resolve) => {
     stopAudio();
     if (seq !== ttsSeq) {
@@ -298,16 +312,19 @@ function playAudioUrl(url, seq, playbackRate = 1) {
       return;
     }
     const a = new Audio(url);
+    const pbRate = Math.min(1.6, Math.max(0.5, Number(playbackRate) || 1));
     try {
-      a.playbackRate = Math.min(1.6, Math.max(0.5, Number(playbackRate) || 1));
+      a.playbackRate = pbRate;
     } catch {
       /* ignore */
     }
     audioEl = a;
     let done = false;
+    let guard = setTimeout(() => fin(true), 45000);
     const fin = (ok) => {
       if (done) return;
       done = true;
+      clearTimeout(guard);
       if (audioFinish === fin) audioFinish = null;
       if (audioEl === a) audioEl = null;
       try {
@@ -318,10 +335,23 @@ function playAudioUrl(url, seq, playbackRate = 1) {
       resolve(ok);
     };
     audioFinish = fin;
+    a.onloadedmetadata = () => {
+      if (!Number.isFinite(a.duration) || a.duration <= 0) return;
+      clearTimeout(guard);
+      guard = setTimeout(() => fin(true), (a.duration * 1000) / pbRate + 15000);
+    };
+    if (typeof onTime === 'function') {
+      a.ontimeupdate = () => {
+        try {
+          onTime(a.currentTime || 0, a.duration || 0);
+        } catch {
+          /* ignore */
+        }
+      };
+    }
     a.onended = () => fin(true);
     a.onerror = () => fin(false);
     a.play().catch(() => fin(false));
-    setTimeout(() => fin(true), 45000);
   });
 }
 
@@ -344,7 +374,11 @@ async function machineSpeak(content, speed, seq, state) {
   return ok;
 }
 
-async function speakText(text, { rateMul = 1, onState } = {}) {
+function ttsModelList() {
+  return [...new Set([S.settings.ttsModel || TTS_MODELS[0], ...TTS_MODELS])].filter(Boolean);
+}
+
+async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = '', forceMachine = false } = {}) {
   const content = String(text || '').trim();
   if (!content) return false;
   const seq = ++ttsSeq;
@@ -358,20 +392,30 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
     if (seq === ttsSeq) onState?.(st);
   };
 
-  if (key && !ttsGeminiBroken && !offline) {
+  if (key && !forceMachine && !ttsGeminiBroken && !offline) {
     state('loading');
-    const voice = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
-    const ckey = ttsCacheKey(content, voice);
+    const voice = normalizeVoice(voiceOverride || S.settings.ttsVoice || DEFAULT_TTS_VOICE);
+    const models = ttsModelList();
     const pbRate = Math.min(1.5, Math.max(0.55, (rate * rateMul) / 0.9));
     try {
-      let url = await cachedTtsUrl(ckey);
+      let ckey = null;
+      let url = null;
+      for (const m of models) {
+        const k = ttsCacheKey(content, voice, m);
+        const u = await cachedTtsUrl(k);
+        if (u) {
+          ckey = k;
+          url = u;
+          break;
+        }
+      }
       if (!url) {
-        const models = [...new Set([S.settings.ttsModel || TTS_MODELS[0], ...TTS_MODELS])].filter(Boolean);
         const blob = await geminiTts({ key, models, voice, text: content, timeoutMs: 30000 });
         if (seq !== ttsSeq) {
           state('done');
           return false;
         }
+        ckey = ttsCacheKey(content, voice, blob.ttsModel || models[0]);
         await saveTtsBlob(ckey, blob);
         url = URL.createObjectURL(blob);
         ttsMemPut(ckey, url);
@@ -406,7 +450,7 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
   return machineSpeak(content, speed, seq, state);
 }
 
-async function speakWithBtn(text, btn, { rateMul = 1 } = {}) {
+async function speakWithBtn(text, btn, { rateMul = 1, voice = '' } = {}) {
   if (!text) return;
   if (btn && btn.classList.contains('playing')) {
     stopVoice();
@@ -418,6 +462,7 @@ async function speakWithBtn(text, btn, { rateMul = 1 } = {}) {
   try {
     await speakText(text, {
       rateMul,
+      voice,
       onState: (st) => {
         if (st === 'done' && btn) btn.classList.remove('playing');
       },
@@ -439,7 +484,7 @@ function handleSayClick(btn) {
   }
   if (!text) return;
   const rateMul = Number(btn.dataset.rate) > 0 ? Number(btn.dataset.rate) : 1;
-  speakWithBtn(text, btn, { rateMul });
+  speakWithBtn(text, btn, { rateMul, voice: btn.dataset.voice || '' });
 }
 
 /* ============================== Router & header ============================== */
@@ -1153,6 +1198,33 @@ function speakLineText(line) {
   return hasKhmer(line.k) ? line.k : line.p;
 }
 
+function passageSpeakerVoice(voiceA) {
+  const a = normalizeVoice(voiceA || DEFAULT_TTS_VOICE);
+  return { A: a, B: partnerVoiceFor(a) };
+}
+
+function passageVoice(line, primary = S.settings.ttsVoice || DEFAULT_TTS_VOICE) {
+  const voices = passageSpeakerVoice(primary);
+  return Number(line?.who) === 1 ? voices.B : voices.A;
+}
+
+function lineSpeaker(line) {
+  return Number(line?.who) === 1 ? 'B' : 'A';
+}
+
+/** Ước lượng dòng đang đọc theo tỷ lệ độ dài chữ khi phát cả đoạn trong một file âm thanh. */
+function passageLineAt(p, t, duration) {
+  if (!(duration > 0) || !(t >= 0)) return 0;
+  const weights = p.lines.map((l) => Math.max(1, speakLineText(l).length) + 4);
+  const total = weights.reduce((a, b) => a + b, 0);
+  let left = Math.min(0.9999, Math.max(0, t / duration)) * total;
+  for (let i = 0; i < weights.length; i++) {
+    left -= weights[i];
+    if (left < 0) return i;
+  }
+  return weights.length - 1;
+}
+
 function startPassageSession(id, { force = false } = {}) {
   const p = getPassage(id);
   if (!p) return;
@@ -1253,6 +1325,42 @@ function renderReading() {
   });
 }
 
+async function playPassageLines(p, body, { rateMul = 1 } = {}) {
+  let expect = ttsSeq;
+  for (let i = 0; i < p.lines.length; i++) {
+    if (!body.isConnected) return;
+    const row = body.querySelector(`.ps-line[data-line="${i}"]`);
+    body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
+    if (row) {
+      row.classList.add('playing');
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    const ok = await speakText(speakLineText(p.lines[i]), {
+      rateMul,
+      voice: passageVoice(p.lines[i]),
+    });
+    expect++;
+    if (!ok || ttsSeq !== expect || !body.isConnected) return;
+  }
+}
+
+async function playPassageMachine(p, body, { rateMul = 1 } = {}) {
+  const rate = Math.min(1.2, Math.max(0.6, Number(S.settings.rate) || 0.9));
+  const speed = Math.min(1.2, Math.max(0.5, rate * rateMul));
+  const seq = ttsSeq;
+  for (let i = 0; i < p.lines.length; i++) {
+    if (ttsSeq !== seq || !body.isConnected) return;
+    const row = body.querySelector(`.ps-line[data-line="${i}"]`);
+    body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
+    if (row) {
+      row.classList.add('playing');
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    const ok = await machineSpeak(speakLineText(p.lines[i]), speed, seq, () => {});
+    if (!ok || ttsSeq !== seq || !body.isConnected) return;
+  }
+}
+
 async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   const p = getPassage(sess.passageId);
   const body = document.getElementById('sess-body');
@@ -1267,20 +1375,101 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
     return;
   }
   stopVoice();
-  if (btn) btn.classList.add('playing');
-  let expect = ttsSeq;
-  for (let i = 0; i < p.lines.length; i++) {
-    if (!body.isConnected) break;
-    const row = body.querySelector(`.ps-line[data-line="${i}"]`);
-    body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
-    if (row) {
-      row.classList.add('playing');
-      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const label = btn ? btn.innerHTML : '';
+  const setBusy = (busy) => {
+    if (!btn) return;
+    btn.classList.add('playing');
+    if (busy) {
+      btn.innerHTML = `${icon('refresh', 17)} Đang tạo giọng…`;
+      btn.querySelector('svg')?.classList.add('spin');
+    } else if (label) {
+      btn.innerHTML = label;
     }
-    const ok = await speakText(speakLineText(p.lines[i]), { rateMul });
-    expect++;
-    if (!ok || ttsSeq !== expect || !body.isConnected) break;
+  };
+  setBusy(true);
+  const seq = ttsSeq;
+  const key = String(S.settings.aiKey || '').trim();
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  let useMachine = Boolean(!key || offline || ttsGeminiBroken);
+
+  if (!useMachine && !ttsDialogueBroken) {
+    const voices = passageSpeakerVoice(S.settings.ttsVoice || DEFAULT_TTS_VOICE);
+    const turns = p.lines.map((l) => ({ speaker: lineSpeaker(l), text: speakLineText(l) }));
+    const script = turns.map((t) => `${t.speaker}: ${t.text}`).join('\n');
+    const voiceTag = `${voices.A}+${voices.B}`;
+    const models = ttsModelList();
+    try {
+      let ckey = null;
+      let url = null;
+      for (const m of models) {
+        const k = ttsCacheKey(script, voiceTag, m);
+        const u = await cachedTtsUrl(k);
+        if (u) {
+          ckey = k;
+          url = u;
+          break;
+        }
+      }
+      if (!url) {
+        const blob = await geminiDialogueTts({
+          key,
+          models,
+          speakers: [
+            { speaker: 'A', voice: voices.A },
+            { speaker: 'B', voice: voices.B },
+          ],
+          turns,
+          timeoutMs: 60000,
+        });
+        if (seq !== ttsSeq || !body.isConnected) {
+          clearPlaying();
+          return;
+        }
+        ckey = ttsCacheKey(script, voiceTag, blob.ttsModel || models[0]);
+        await saveTtsBlob(ckey, blob);
+        url = URL.createObjectURL(blob);
+        ttsMemPut(ckey, url);
+      }
+      if (seq !== ttsSeq || !body.isConnected) {
+        clearPlaying();
+        return;
+      }
+      setBusy(false);
+      const rate = Math.min(1.2, Math.max(0.6, Number(S.settings.rate) || 0.9));
+      const pbRate = Math.min(1.5, Math.max(0.55, (rate * rateMul) / 0.9));
+      let lastLine = -1;
+      const markLine = (i) => {
+        if (i === lastLine) return;
+        lastLine = i;
+        body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
+        const row = body.querySelector(`.ps-line[data-line="${i}"]`);
+        if (row) {
+          row.classList.add('playing');
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      };
+      await playAudioUrl(url, seq, pbRate, (t, d) => {
+        if (d > 0) markLine(passageLineAt(p, t, d));
+      });
+      clearPlaying();
+      return;
+    } catch (e) {
+      if (ttsSeq !== seq || e?.code === 'aborted') {
+        clearPlaying();
+        return;
+      }
+      if (e?.code === 'invalid' || e?.code === 'model') ttsDialogueBroken = true;
+      else if (e?.code === 'quota' || e?.code === 'network') useMachine = true;
+    }
   }
+
+  if (seq !== ttsSeq || !body.isConnected) {
+    clearPlaying();
+    return;
+  }
+  setBusy(false);
+  if (useMachine) await playPassageMachine(p, body, { rateMul });
+  else await playPassageLines(p, body, { rateMul });
   clearPlaying();
 }
 
@@ -1295,7 +1484,7 @@ function renderReadStep(body, sess) {
     ? `<button class="blind-cover" type="button" id="blind-cover">${icon('eyeOff', 26)}<span>Đang nghe không nhìn chữ</span><small>Chạm để hiện chữ</small></button>`
     : `<div class="ps-lines">${p.lines
         .map(
-          (l, i) => `<button class="ps-line w${l.who ? 1 : 0}" type="button" data-line="${i}" data-say="${esc(speakLineText(l))}" aria-label="Nghe dòng ${i + 1}">
+          (l, i) => `<button class="ps-line w${l.who ? 1 : 0}" type="button" data-line="${i}" data-say="${esc(speakLineText(l))}" data-voice="${esc(passageVoice(l))}" aria-label="Nghe dòng ${i + 1}">
             <span class="ps-who">${esc(p.cast[l.who] || `Người ${l.who + 1}`)}</span>
             <span class="ps-vi">${esc(l.vi)}</span>
             <span class="ps-p">${esc(l.p)}</span>
@@ -1376,8 +1565,8 @@ function renderPassageShadowStep(body, sess) {
       <p class="shadow-p">${esc(line.p)}</p>
       <p class="shadow-k">${esc(line.k)}</p>
       <div class="shadow-keys">
-        <button class="say-btn" type="button" data-say="${esc(speakLineText(line))}" aria-label="Nghe câu này">${icon('volume', 26)}</button>
-        <button class="say-btn" type="button" data-say="${esc(speakLineText(line))}" data-rate="0.72" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
+        <button class="say-btn" type="button" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" aria-label="Nghe câu này">${icon('volume', 26)}</button>
+        <button class="say-btn" type="button" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" data-rate="0.72" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
         ${canMic ? `<button class="mic-btn" type="button" id="btn-mic" aria-label="Nói theo và chấm thử">${icon('mic', 26)}</button>` : ''}
       </div>
       <div id="mic-out"></div>
@@ -2607,10 +2796,13 @@ function openSettings(section = '') {
   stopVoice();
   const ai = hasAI();
   const khmerVoices = getKhmerVoices();
-  const voice = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
-  const voicesHtml = TTS_VOICES.map(
-    (v) => `<option value="${v.id}" ${v.id === voice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`
-  ).join('');
+  const voice = normalizeVoice(S.settings.ttsVoice || DEFAULT_TTS_VOICE);
+  const voicesHtml = VOICE_GROUPS.map((g) => {
+    const opts = voicesByGender(g.id)
+      .map((v) => `<option value="${v.id}" ${v.id === voice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
+      .join('');
+    return `<optgroup label="${esc(g.label)}">${opts}</optgroup>`;
+  }).join('');
   const sysVoiceHtml = khmerVoices.length
     ? `<select class="input" id="set-voiceURI"><option value="">Tự chọn giọng tốt nhất</option>${khmerVoices
         .map((v) => `<option value="${esc(v.voiceURI)}" ${S.settings.voiceURI === v.voiceURI ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`)
@@ -2645,11 +2837,11 @@ function openSettings(section = '') {
             <p class="hint">Để mặc định <b>gemini-flash-latest</b> là ổn nhất.</p>
           </div>
           <div class="field">
-            <label for="set-ttsvoice">Giọng đọc tiếng Khmer (Gemini)</label>
+            <label for="set-ttsvoice">Giọng đọc tiếng Khmer (Gemini · ${TTS_VOICES.length} giọng)</label>
             <select class="input" id="set-ttsvoice" ${ai ? '' : 'disabled'}>${voicesHtml}</select>
             <p class="hint">${
               ai
-                ? 'Dùng cho nút nghe trong các bài học. Chưa hài lòng thì đổi giọng khác trong danh sách nhé.'
+                ? 'Dùng cho nút nghe và các câu trong bài học. Đoạn hội thoại đọc nhại tự dùng thêm một giọng khác cho vai còn lại để nghe rõ hai người.'
                 : 'Cần khoá Gemini để dùng giọng người thật. Chưa có khoá, Sala dùng giọng Khmer trong máy hoặc giọng Google Dịch.'
             }</p>
           </div>
@@ -2708,7 +2900,7 @@ function openSettings(section = '') {
         <div class="set-card about-card">
           <div class="about-brand">
             <span class="brand-logo">${icon('angkor', 24)}</span>
-            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.1 · Tony Studio</em></div>
+            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.2 · Tony Studio</em></div>
           </div>
           <p>Dựa trên bộ 210 câu thực dụng của <b>Khmer Bồi</b> (Tony Studio), nâng cấp thành lộ trình 65 ngày với 390 câu: chào hỏi, làm vườn, lương, đi chợ — thêm kinh doanh &amp; cuộc sống, lật thẻ, nghe &amp; chọn nghĩa, nhại theo, gặp lại theo nhịp 1–3–7–14 ngày, 12 đoạn đọc nhại dài, Sổ tay cá nhân và gia sư Sokha.</p>
           <p>Chủ đề mở rộng biên soạn theo khung các nguồn dạy tiếng Khmer uy tín: Basic Khmer (MSU), FSI Cambodian Basic Course, Peace Corps Khmer và Preply.</p>
@@ -2783,6 +2975,7 @@ function openSettings(section = '') {
 
   ttsSel?.addEventListener('change', () => {
     S.settings.ttsVoice = ttsSel.value;
+    S.settings.ttsVoiceRev = TTS_VOICE_REV;
     persist();
   });
 
@@ -3324,7 +3517,14 @@ function init() {
     persist();
   }
   if (!S.settings.aiModel) S.settings.aiModel = DEFAULT_MODEL;
-  if (!S.settings.ttsVoice) S.settings.ttsVoice = DEFAULT_TTS_VOICE;
+  const voiceRev = Number(S.settings.ttsVoiceRev) || 1;
+  if (voiceRev < TTS_VOICE_REV) {
+    S.settings.ttsVoice = DEFAULT_TTS_VOICE;
+    S.settings.ttsVoiceRev = TTS_VOICE_REV;
+    persist();
+  } else if (!S.settings.ttsVoice) {
+    S.settings.ttsVoice = DEFAULT_TTS_VOICE;
+  }
   if (speechSupported()) {
     try {
       window.speechSynthesis.getVoices();

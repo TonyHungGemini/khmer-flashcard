@@ -3,15 +3,19 @@ import assert from 'node:assert/strict';
 import {
   TTS_MODELS,
   DEFAULT_TTS_MODEL,
+  TTS_VOICE_REV,
   DEFAULT_TTS_VOICE,
   TTS_VOICES,
   VOICE_GROUPS,
   voicesByGender,
   voiceLabel,
+  normalizeVoice,
+  partnerVoiceFor,
   ttsCacheKey,
   b64ToBytes,
   wavFromPcm,
   geminiTts,
+  geminiDialogueTts,
 } from '../js/tts.js';
 import { AIError } from '../js/ai.js';
 
@@ -47,9 +51,12 @@ async function expectCode(promise, code) {
 test('danh sách giọng đọc và mô hình TTS đúng hình dạng', () => {
   assert.equal(TTS_MODELS.length, 2);
   assert.equal(DEFAULT_TTS_MODEL, TTS_MODELS[0]);
-  assert.equal(DEFAULT_TTS_VOICE, 'Kore');
-  assert.equal(TTS_VOICES.length, 13);
-  assert.equal(new Set(TTS_VOICES.map((v) => v.id)).size, 13);
+  assert.equal(DEFAULT_TTS_VOICE, 'Sulafat');
+  assert.equal(TTS_VOICE_REV, 2);
+  assert.equal(TTS_VOICES.length, 30);
+  assert.equal(new Set(TTS_VOICES.map((v) => v.id)).size, 30);
+  assert.equal(voicesByGender('nam').length, 16);
+  assert.equal(voicesByGender('nu').length, 14);
   assert.deepEqual(voicesByGender('nam').map((v) => v.id), [
     'Orus',
     'Charon',
@@ -59,9 +66,32 @@ test('danh sách giọng đọc và mô hình TTS đúng hình dạng', () => {
     'Enceladus',
     'Algieba',
     'Alnilam',
+    'Umbriel',
+    'Algenib',
+    'Rasalgethi',
+    'Schedar',
+    'Achird',
+    'Zubenelgenubi',
+    'Sadachbia',
+    'Sadaltager',
   ]);
-  assert.equal(voicesByGender('nu').length, 5);
-  assert.ok(voicesByGender('nu').some((v) => v.id === DEFAULT_TTS_VOICE));
+  assert.deepEqual(voicesByGender('nu').map((v) => v.id).sort(), [
+    'Achernar',
+    'Aoede',
+    'Autonoe',
+    'Callirrhoe',
+    'Despina',
+    'Erinome',
+    'Gacrux',
+    'Kore',
+    'Laomedeia',
+    'Leda',
+    'Pulcherrima',
+    'Sulafat',
+    'Vindemiatrix',
+    'Zephyr',
+  ]);
+  assert.equal(voicesByGender('nu').at(-1).id, DEFAULT_TTS_VOICE);
   assert.deepEqual(VOICE_GROUPS.map((g) => g.id), ['nam', 'nu']);
   for (const v of TTS_VOICES) assert.ok(v.gender === 'nam' || v.gender === 'nu');
 });
@@ -69,19 +99,38 @@ test('danh sách giọng đọc và mô hình TTS đúng hình dạng', () => {
 test('voiceLabel hiển thị tên và mô tả giọng', () => {
   assert.equal(voiceLabel('Kore'), 'Kore — vững, rõ ràng');
   assert.equal(voiceLabel('Orus'), 'Orus — trầm, chắc');
+  assert.equal(voiceLabel('Sulafat'), 'Sulafat — ấm áp, gần gũi');
   assert.equal(voiceLabel('CustomX'), 'CustomX');
   assert.equal(voiceLabel(''), DEFAULT_TTS_VOICE);
   assert.equal(voiceLabel(undefined), DEFAULT_TTS_VOICE);
 });
 
-test('ttsCacheKey bỏ khoảng trắng, không phân biệt hoa thường và tách theo giọng', () => {
+test('normalizeVoice và partnerVoiceFor chọn giọng hợp lệ, khác phe nam/nữ', () => {
+  assert.equal(normalizeVoice('Kore'), 'Kore');
+  assert.equal(normalizeVoice('KhongCo'), DEFAULT_TTS_VOICE);
+  assert.equal(normalizeVoice(''), DEFAULT_TTS_VOICE);
+
+  assert.equal(partnerVoiceFor(DEFAULT_TTS_VOICE), 'Orus');
+  assert.equal(partnerVoiceFor('Orus'), 'Sulafat');
+  assert.equal(partnerVoiceFor('KhongCo'), 'Orus');
+  const byId = new Map(TTS_VOICES.map((v) => [v.id, v]));
+  for (const v of TTS_VOICES) {
+    const partner = byId.get(partnerVoiceFor(v.id));
+    assert.ok(partner, `giọng đối của ${v.id} phải có trong danh sách`);
+    assert.notEqual(partner.gender, v.gender);
+    assert.notEqual(partner.id, v.id);
+  }
+});
+
+test('ttsCacheKey bỏ khoảng trắng, không phân biệt hoa thường, tách theo giọng và mô hình', () => {
   const a = ttsCacheKey('  Xin   Chào ', 'Kore');
   const b = ttsCacheKey('xin chào', 'Kore');
   assert.equal(a, b);
-  assert.ok(a.startsWith('Kore|'));
+  assert.ok(a.startsWith(`${DEFAULT_TTS_MODEL}|Kore|`));
   assert.notEqual(a, ttsCacheKey('xin chào', 'Leda'));
-  assert.equal(ttsCacheKey('abc'), ttsCacheKey('abc', DEFAULT_TTS_VOICE));
-  assert.match(a.split('|')[1], /^[0-9a-z]+$/);
+  assert.notEqual(a, ttsCacheKey('xin chào', 'Kore', 'gemini-other-tts'));
+  assert.equal(ttsCacheKey('abc'), ttsCacheKey('abc', DEFAULT_TTS_VOICE, DEFAULT_TTS_MODEL));
+  assert.match(a.split('|')[2], /^[0-9a-z]+$/);
 });
 
 test('b64ToBytes giải mã base64 kể cả có xuống dòng', () => {
@@ -136,6 +185,8 @@ test('geminiTts gửi đúng yêu cầu AUDIO và trả blob wav khi API trả w
   const blob = await geminiTts({ key: ' k1 ', text: '  សួស្តី  ', fetchImpl: f });
   assert.equal(blob.type, 'audio/wav');
   assert.equal(blob.size, 4);
+  assert.equal(blob.ttsModel, DEFAULT_TTS_MODEL);
+  assert.equal(blob.ttsVoice, DEFAULT_TTS_VOICE);
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], bytes);
   assert.equal(f.calls.length, 1);
   assert.equal(
@@ -178,6 +229,7 @@ test('geminiTts thử mô hình kế tiếp khi mô hình đầu không nhận g
   );
   const blob = await geminiTts({ key: 'k', models: ['m1', 'm2'], text: 'ក', fetchImpl: f });
   assert.equal(blob.size, 2);
+  assert.equal(blob.ttsModel, 'm2');
   assert.equal(f.calls.length, 2);
   assert.ok(f.calls[0].url.includes('/m1:generateContent'));
   assert.ok(f.calls[1].url.includes('/m2:generateContent'));
@@ -238,4 +290,140 @@ test('geminiTts dùng mô hình mặc định khi danh sách models rỗng', asy
   const f = captureFetch(okAudio(b64([9]), 'audio/wav'));
   await geminiTts({ key: 'k', models: [], text: 'ក', fetchImpl: f });
   assert.ok(f.calls[0].url.includes(`/${DEFAULT_TTS_MODEL}:generateContent`));
+});
+
+function okDialogue(data, mimeType) {
+  const audio = { type: 'audio', data };
+  if (mimeType !== undefined) audio.mime_type = mimeType;
+  return jsonRes(200, {
+    steps: [
+      { type: 'model_call', content: [] },
+      { type: 'model_output', content: [audio] },
+    ],
+  });
+}
+
+const DIALOGUE_SPEAKERS = [
+  { speaker: 'A', voice: 'Sulafat' },
+  { speaker: 'B', voice: 'Orus' },
+];
+const DIALOGUE_TURNS = [
+  { speaker: 'A', text: 'ជម្រាបសួរ' },
+  { speaker: 'B', text: 'សួស្តី' },
+];
+
+test('geminiDialogueTts gửi đúng yêu cầu hội thoại 2 giọng và trả blob wav', async () => {
+  const bytes = [1, 2, 3, 4, 5];
+  const f = captureFetch(okDialogue(b64(bytes), 'audio/wav'));
+  const blob = await geminiDialogueTts({
+    key: ' k9 ',
+    speakers: DIALOGUE_SPEAKERS,
+    turns: DIALOGUE_TURNS,
+    fetchImpl: f,
+  });
+  assert.equal(blob.type, 'audio/wav');
+  assert.equal(blob.size, 5);
+  assert.equal(blob.ttsModel, DEFAULT_TTS_MODEL);
+  assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], bytes);
+  assert.equal(f.calls.length, 1);
+  const call = f.calls[0];
+  assert.equal(call.url, 'https://generativelanguage.googleapis.com/v1beta/interactions');
+  assert.equal(call.init.headers['x-goog-api-key'], 'k9');
+  assert.equal(call.init.headers['Content-Type'], 'application/json');
+  assert.equal(call.body.model, DEFAULT_TTS_MODEL);
+  assert.deepEqual(call.body.response_format, { type: 'audio' });
+  assert.deepEqual(call.body.generation_config.speech_config.speakers, DIALOGUE_SPEAKERS);
+  assert.equal(call.body.input[0].type, 'user_input');
+  const content = call.body.input[0].content;
+  assert.equal(content.length, 2);
+  assert.equal(content[0].type, 'text');
+  assert.equal(content[0].text, 'ជម្រាបសួរ');
+  assert.deepEqual(content[0].annotations, [{ type: 'speech_metadata', speaker: 'A' }]);
+  assert.equal(content[1].text, 'សួស្តី');
+  assert.deepEqual(content[1].annotations, [{ type: 'speech_metadata', speaker: 'B' }]);
+});
+
+test('geminiDialogueTts coi audio không ghi mime là wav và gói PCM thô khi cần', async () => {
+  const f1 = captureFetch(okDialogue(b64([7, 8])));
+  const b1 = await geminiDialogueTts({ key: 'k', speakers: DIALOGUE_SPEAKERS, turns: DIALOGUE_TURNS, fetchImpl: f1 });
+  assert.equal(b1.size, 2);
+
+  const f2 = captureFetch(okDialogue(b64([5, 6]), 'audio/l16;codec=pcm;rate=24000'));
+  const b2 = await geminiDialogueTts({ key: 'k', speakers: DIALOGUE_SPEAKERS, turns: DIALOGUE_TURNS, fetchImpl: f2 });
+  assert.equal(b2.type, 'audio/wav');
+  assert.equal(b2.size, 46);
+  const u2 = new Uint8Array(await b2.arrayBuffer());
+  assert.equal(String.fromCharCode(...u2.slice(0, 4)), 'RIFF');
+  assert.equal(new DataView(u2.buffer).getUint32(24, true), 24000);
+  assert.deepEqual([...u2.slice(44)], [5, 6]);
+});
+
+test('geminiDialogueTts thử mô hình kế tiếp khi mô hình đầu lỗi và ghi lại mô hình đã dùng', async () => {
+  const f = captureFetch((call, n) =>
+    n === 1 ? jsonRes(400, { error: { message: 'bad' } }) : okDialogue(b64([1, 2]), 'audio/wav')
+  );
+  const blob = await geminiDialogueTts({
+    key: 'k',
+    models: ['m1', 'm2'],
+    speakers: DIALOGUE_SPEAKERS,
+    turns: DIALOGUE_TURNS,
+    fetchImpl: f,
+  });
+  assert.equal(blob.size, 2);
+  assert.equal(blob.ttsModel, 'm2');
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].body.model, 'm1');
+  assert.equal(f.calls[1].body.model, 'm2');
+});
+
+test('geminiDialogueTts chỉ có một người nói thì gọi giọng đơn của người đó', async () => {
+  const f = captureFetch(okAudio(b64([3, 4]), 'audio/wav'));
+  const blob = await geminiDialogueTts({
+    key: 'k',
+    speakers: DIALOGUE_SPEAKERS,
+    turns: [{ speaker: 'B', text: 'សួស្តី' }],
+    fetchImpl: f,
+  });
+  assert.equal(blob.size, 2);
+  assert.equal(blob.ttsVoice, 'Orus');
+  assert.ok(f.calls[0].url.includes(`/${DEFAULT_TTS_MODEL}:generateContent`));
+  assert.equal(f.calls[0].body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Orus');
+  assert.equal(f.calls[0].body.contents[0].parts[0].text, 'សួស្តី');
+});
+
+test('geminiDialogueTts từ chối đầu vào thiếu và dịch lỗi HTTP hết lượt', async () => {
+  await expectCode(geminiDialogueTts({ key: 'k', speakers: DIALOGUE_SPEAKERS, turns: [] }), 'empty');
+  await expectCode(geminiDialogueTts({ key: '', speakers: DIALOGUE_SPEAKERS, turns: DIALOGUE_TURNS }), 'nokey');
+  await expectCode(
+    geminiDialogueTts({ key: 'k', speakers: [DIALOGUE_SPEAKERS[0]], turns: DIALOGUE_TURNS }),
+    'invalid'
+  );
+  await expectCode(
+    geminiDialogueTts({ key: 'k', speakers: DIALOGUE_SPEAKERS, turns: [{ speaker: 'C', text: 'ក' }] }),
+    'invalid'
+  );
+
+  const e429 = await expectCode(
+    geminiDialogueTts({
+      key: 'k',
+      models: ['m1'],
+      speakers: DIALOGUE_SPEAKERS,
+      turns: DIALOGUE_TURNS,
+      fetchImpl: captureFetch(() => jsonRes(429, {})),
+    }),
+    'quota'
+  );
+  assert.equal(e429.message, 'Giọng người thật hết lượt miễn phí trong ngày — Sala chuyển sang giọng trong máy.');
+
+  const eEmpty = await expectCode(
+    geminiDialogueTts({
+      key: 'k',
+      models: ['m1'],
+      speakers: DIALOGUE_SPEAKERS,
+      turns: DIALOGUE_TURNS,
+      fetchImpl: captureFetch(jsonRes(200, { steps: [{ type: 'model_output', content: [{ type: 'text', text: 'x' }] }] })),
+    }),
+    'empty'
+  );
+  assert.equal(eEmpty.message, 'Giọng đọc chưa sinh ra được. Thử lại nhé.');
 });

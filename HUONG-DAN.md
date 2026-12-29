@@ -30,13 +30,16 @@ PWA học 390 câu tiếng Khmer thực dụng (65 ngày × 6 câu/ngày) với 
    - **Tình huống AI**: tạo hội thoại thực dụng 5–6 lượt cho 6 tình huống (chào hỏi, nhận việc, hỏi lương, xin nghỉ ốm, đi chợ, chỉ đường); lưu cả tình huống vào Sổ tay.
    - **Hỏi Sokha về câu này**: giải thích từng phần, khi nào dùng, câu tương tự, mẹo nhớ (hiện khi bấm trong thẻ bài học).
 6. **Hành trình** — vườn sen lớn dần theo chuỗi ngày học, thống kê 14 ngày qua, tiến độ theo chủ đề, lời nhắn mỗi ngày.
-7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (nam/nữ), tốc độ đọc, giọng hệ thống, tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
+7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (30 giọng nam/nữ, mặc định **Sulafat**), tốc độ đọc, giọng hệ thống, tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
 
 ## Giọng đọc tiếng Khmer
 
 Thứ tự ưu tiên khi bấm loa:
 
-1. **Giọng Gemini TTS** (khi đã có khoá AI) — giọng người thật, lưu tạm vào Cache Storage để nghe lại không tốn lượt.
+1. **Giọng Gemini TTS** (khi đã có khoá AI) — 30 giọng con người của Gemini 3.8 Flash TTS (nam/nữ), mặc định **Sulafat** (ấm áp, gần gũi).
+   - Trong 12 đoạn đọc nhại, cả đoạn được đọc trong **một lượt hai giọng** (giọng bạn chọn cho vai chính + một giọng khác cho vai còn lại, ví dụ Sulafat & Orus) nên hai nhân vật tách nhau rõ và giọng không bị đổi giữa các câu.
+   - Bấm từng dòng hoặc nghe chậm: âm thanh đã lưu được phát lại; dòng mới dùng đúng giọng của nhân vật nói dòng đó.
+   - Âm thanh lưu vào Cache Storage (khoá theo mô hình + giọng + nội dung) để nghe lại không tốn lượt và không trộn giọng cũ.
 2. **Giọng Khmer của máy** (Web Speech `km-KH`) nếu thiết bị có cài.
 3. **Giọng Google Dịch** (cần mạng) khi không có hai cách trên.
 
@@ -62,7 +65,7 @@ Yêu cầu: Node.js 22+ (không cần cài thêm gói nào).
 npm start
 # hoặc đổi cổng: PORT=8080 npm start
 
-# Chạy 80 bài kiểm thử đơn vị
+# Chạy 86 bài kiểm thử đơn vị
 npm test
 ```
 
@@ -84,7 +87,7 @@ js/content.js         Chia ngày, nhóm câu, cấp độ, cảnh trò chuyện,
 js/text.js            Tìm kiếm không dấu, so khớp phát âm, ngày tháng
 js/store.js           Lưu trữ, chuyển dữ liệu cũ, SRS, thống kê, sao lưu
 js/ai.js              Gọi Gemini: trò chuyện, tình huống, giải thích câu
-js/tts.js             Gemini TTS → WAV
+js/tts.js             Gemini TTS → WAV (đơn giọng & hội thoại 2 giọng)
 js/speech.js          Web Speech + giọng Google Dịch dự phòng, nhận giọng nói
 js/quiz.js            Tạo câu hỏi nghe & chọn, chọn câu nhại, chọn câu ôn
 js/icons.js           Bộ biểu tượng SVG nét mảnh
@@ -92,7 +95,7 @@ sw.js                 Service worker
 manifest.webmanifest  Khai báo PWA
 server.mjs            Máy chủ tĩnh để chạy thử
 icons/                Biểu tượng SVG + PNG 192/512 + apple-touch-icon
-tests/                80 bài kiểm thử (node --test)
+tests/                86 bài kiểm thử (node --test)
 ```
 
 ## Nguồn tham khảo

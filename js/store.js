@@ -1,6 +1,6 @@
 import { SENTENCE_COUNT, TOTAL_DAYS, DAY_SIZE, PASSAGES, getCard, getDayCards, GROUPS } from './content.js';
 import { shortHash, dateToStr, parseDate } from './text.js';
-import { DEFAULT_TTS_VOICE, DEFAULT_TTS_MODEL } from './tts.js';
+import { DEFAULT_TTS_VOICE, DEFAULT_TTS_MODEL, TTS_VOICE_REV } from './tts.js';
 import { DEFAULT_MODEL } from './ai.js';
 
 export const STORAGE_KEY = 'sala_state_v1';
@@ -53,6 +53,7 @@ export function defaultState() {
       voiceURI: '',
       rate: 0.9,
       ttsVoice: DEFAULT_TTS_VOICE,
+      ttsVoiceRev: TTS_VOICE_REV,
       ttsModel: DEFAULT_TTS_MODEL,
     },
     progress: {

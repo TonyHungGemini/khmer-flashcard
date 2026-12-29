@@ -77,7 +77,8 @@ test('defaultState có cấu trúc mặc định đúng', () => {
   assert.equal(s.progress.currentDay, 1);
   assert.deepEqual(s.progress.doneDates, []);
   assert.equal(s.settings.rate, 0.9);
-  assert.equal(s.settings.ttsVoice, 'Kore');
+  assert.equal(s.settings.ttsVoice, 'Sulafat');
+  assert.equal(s.settings.ttsVoiceRev, 2);
   assert.equal(s.session, null);
   assert.equal(s.legacyMigrated, false);
   assert.deepEqual(s.cards, {});

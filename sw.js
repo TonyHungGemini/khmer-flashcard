@@ -1,5 +1,5 @@
-const VERSION = 'sala-v2';
-const TTS_CACHE = 'sala-tts-v1';
+const VERSION = 'sala-v3';
+const TTS_CACHE = 'sala-tts-v2';
 
 const SHELL = [
   './',
