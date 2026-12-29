@@ -393,6 +393,13 @@ function localFailNotice(e) {
   }
 }
 
+let ttsFailNoticeAt = 0;
+function ttsFailureNotice() {
+  if (Date.now() - ttsFailNoticeAt < 60000) return;
+  ttsFailNoticeAt = Date.now();
+  toast('Chưa phát được tiếng — kiểm tra kết nối mạng nhé. Mạng yếu thì tải Giọng offline trong Cài đặt để nghe dễ hơn.');
+}
+
 function localPlaybackRate(rateMul = 1) {
   const rate = Math.min(1.2, Math.max(0.6, Number(S.settings.rate) || 0.9));
   return Math.min(1.5, Math.max(0.55, (rate * rateMul) / 0.9));
@@ -889,13 +896,18 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
 
   if (!forceMachine) {
     const localOk = await speakTextLocal(content, { rateMul, seq, state });
-    if (localOk !== null) return localOk;
+    if (localOk !== null) {
+      if (!localOk && seq === ttsSeq) ttsFailureNotice();
+      return localOk;
+    }
     if (seq !== ttsSeq) {
       state('done');
       return false;
     }
   }
-  return machineSpeak(content, speed, seq, state);
+  const machineOk = await machineSpeak(content, speed, seq, state);
+  if (!machineOk && seq === ttsSeq) ttsFailureNotice();
+  return machineOk;
 }
 
 async function speakWithBtn(text, btn, { rateMul = 1, voice = '', azureVoice = '', preferLocal = false } = {}) {
@@ -1814,7 +1826,11 @@ async function playPassageMachine(p, body, { rateMul = 1 } = {}) {
       row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
     const ok = await machineSpeak(speakLineText(p.lines[i]), speed, seq, () => {});
-    if (!ok || ttsSeq !== seq || !body.isConnected) return;
+    if (!ok) {
+      if (ttsSeq === seq) ttsFailureNotice();
+      return;
+    }
+    if (ttsSeq !== seq || !body.isConnected) return;
   }
 }
 
@@ -3681,7 +3697,7 @@ function openSettings(section = '') {
         <div class="set-card about-card">
           <div class="about-brand">
             <span class="brand-logo">${icon('angkor', 24)}</span>
-            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.4 · Tony Studio</em></div>
+            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.4.1 · Tony Studio</em></div>
           </div>
           <p>Dựa trên bộ 210 câu thực dụng của <b>Khmer Bồi</b> (Tony Studio), nâng cấp thành lộ trình 65 ngày với 390 câu: chào hỏi, làm vườn, lương, đi chợ — thêm kinh doanh &amp; cuộc sống, lật thẻ, nghe &amp; chọn nghĩa, nhại theo, gặp lại theo nhịp 1–3–7–14 ngày, 12 đoạn đọc nhại dài, Sổ tay cá nhân và gia sư Sokha.</p>
           <p>Chủ đề mở rộng biên soạn theo khung các nguồn dạy tiếng Khmer uy tín: Basic Khmer (MSU), FSI Cambodian Basic Course, Peace Corps Khmer và Preply.</p>
