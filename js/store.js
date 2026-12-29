@@ -1,6 +1,7 @@
 import { SENTENCE_COUNT, TOTAL_DAYS, DAY_SIZE, PASSAGES, getCard, getDayCards, GROUPS } from './content.js';
 import { shortHash, dateToStr, parseDate } from './text.js';
 import { DEFAULT_TTS_VOICE, DEFAULT_TTS_MODEL, TTS_VOICE_REV } from './tts.js';
+import { DEFAULT_AZURE_VOICE, DEFAULT_AZURE_REGION, normalizeAzureVoice, normalizeAzureRegion } from './azure.js';
 import { DEFAULT_MODEL } from './ai.js';
 
 export const STORAGE_KEY = 'sala_state_v1';
@@ -56,6 +57,10 @@ export function defaultState() {
       ttsVoiceRev: TTS_VOICE_REV,
       ttsModel: DEFAULT_TTS_MODEL,
       passageOffline: true,
+      azureKey: '',
+      azureRegion: DEFAULT_AZURE_REGION,
+      azureVoice: DEFAULT_AZURE_VOICE,
+      azureFirst: true,
     },
     progress: {
       doneDates: [],
@@ -152,6 +157,8 @@ export function mergeState(base, saved) {
   out.profile.name = String(out.profile.name || '').trim().slice(0, 24);
   out.settings = { ...base.settings, ...(saved.settings && typeof saved.settings === 'object' ? saved.settings : {}) };
   out.settings.rate = clamp(Number(out.settings.rate) || 0.9, 0.6, 1.2);
+  out.settings.azureVoice = normalizeAzureVoice(out.settings.azureVoice);
+  out.settings.azureRegion = normalizeAzureRegion(out.settings.azureRegion);
   out.progress = { ...base.progress, ...(saved.progress && typeof saved.progress === 'object' ? saved.progress : {}) };
   out.progress.doneDates = Array.isArray(out.progress.doneDates)
     ? [...new Set(out.progress.doneDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort()
@@ -266,7 +273,7 @@ export function saveState(state, storage) {
 }
 
 export function exportBackup(state) {
-  const copy = { ...state, settings: { ...state.settings, aiKey: '' } };
+  const copy = { ...state, settings: { ...state.settings, aiKey: '', azureKey: '' } };
   delete copy.session;
   return JSON.stringify(copy, null, 2);
 }

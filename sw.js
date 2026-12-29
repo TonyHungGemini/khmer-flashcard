@@ -1,4 +1,4 @@
-const VERSION = 'sala-v6';
+const VERSION = 'sala-v7';
 const TTS_CACHE = 'sala-tts-v2';
 const LOCAL_TTS_CACHE = 'sala-local-tts-v1';
 
@@ -14,6 +14,7 @@ const SHELL = [
   './js/store.js',
   './js/ai.js',
   './js/tts.js',
+  './js/azure.js',
   './js/localtts.js',
   './js/localtts.worker.js',
   './js/speech.js',

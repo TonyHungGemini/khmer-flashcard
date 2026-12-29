@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_AZURE_VOICE, DEFAULT_AZURE_REGION } from '../js/azure.js';
 import {
   STORAGE_KEY,
   LEGACY_KEY,
@@ -80,6 +81,10 @@ test('defaultState có cấu trúc mặc định đúng', () => {
   assert.equal(s.settings.ttsVoice, 'Sulafat');
   assert.equal(s.settings.ttsVoiceRev, 2);
   assert.equal(s.settings.passageOffline, true);
+  assert.equal(s.settings.azureKey, '');
+  assert.equal(s.settings.azureRegion, DEFAULT_AZURE_REGION);
+  assert.equal(s.settings.azureVoice, DEFAULT_AZURE_VOICE);
+  assert.equal(s.settings.azureFirst, true);
   assert.equal(s.session, null);
   assert.equal(s.legacyMigrated, false);
   assert.deepEqual(s.cards, {});
@@ -261,11 +266,13 @@ test('loadState không có storage trả về state tươi', () => {
 test('exportBackup bỏ khoá AI và phiên học; importBackup kiểm tra định dạng', () => {
   const s = defaultState();
   s.settings.aiKey = 'SECRET';
+  s.settings.azureKey = 'AZSECRET';
   s.profile.name = 'Tony';
   s.session = { kind: 'day' };
   const json = exportBackup(s);
   const parsed = JSON.parse(json);
   assert.equal(parsed.settings.aiKey, '');
+  assert.equal(parsed.settings.azureKey, '');
   assert.equal('session' in parsed, false);
   assert.equal(parsed.profile.name, 'Tony');
 
@@ -278,6 +285,20 @@ test('exportBackup bỏ khoá AI và phiên học; importBackup kiểm tra đị
   assert.equal(restored.session, null);
   assert.equal(restored.legacyMigrated, true);
   assert.equal(restored.settings.aiKey, '');
+  assert.equal(restored.settings.azureKey, '');
+  assert.equal(restored.settings.azureVoice, DEFAULT_AZURE_VOICE);
+});
+
+test('mergeState chuẩn hoá giọng và vùng Azure, giữ nguyên mặc định', () => {
+  const base = defaultState();
+  const merged = mergeState(base, {
+    settings: { azureKey: '  AZKEY  ', azureVoice: 'vi-VN-HoaiMyNeural', azureRegion: 'WestUS', azureFirst: false },
+  });
+  assert.equal(merged.settings.azureKey, '  AZKEY  ');
+  assert.equal(merged.settings.azureVoice, DEFAULT_AZURE_VOICE);
+  assert.equal(merged.settings.azureRegion, 'westus');
+  assert.equal(merged.settings.azureFirst, false);
+  assert.deepEqual(mergeState(defaultState(), { settings: { azureVoice: '', azureRegion: '' } }).settings.azureVoice, DEFAULT_AZURE_VOICE);
 });
 
 test('computeStreaks tính chuỗi hiện tại và kỷ lục', () => {

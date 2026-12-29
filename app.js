@@ -89,6 +89,18 @@ import {
   localTtsCancelPending,
 } from './js/localtts.js';
 import {
+  AZURE_VOICES,
+  AZURE_REGIONS,
+  DEFAULT_AZURE_VOICE,
+  DEFAULT_AZURE_REGION,
+  normalizeAzureVoice,
+  normalizeAzureRegion,
+  azureVoiceLabel,
+  azurePartnerVoice,
+  azureCacheKey,
+  azureTts,
+} from './js/azure.js';
+import {
   speechSupported,
   getKhmerVoices,
   stopSpeaking,
@@ -120,8 +132,11 @@ let ttsQuotaNoticeAt = 0;
 let localVoiceFailAt = 0;
 let localVoiceNoticeAt = 0;
 let localBoxUnsub = null;
+let localBoxRefresh = null;
 let ttsQuotaProbing = false;
 let ttsQuotaRefresh = null;
+let ttsAzureFailAt = 0;
+let ttsAzureNoticeAt = 0;
 const ttsMem = new Map();
 
 let explainCache = {};
@@ -383,6 +398,153 @@ function localPlaybackRate(rateMul = 1) {
   return Math.min(1.5, Math.max(0.55, (rate * rateMul) / 0.9));
 }
 
+/* -------- Giọng Microsoft Azure (neural, mức miễn phí 500 nghìn ký tự/tháng) -------- */
+
+const AZURE_COOLDOWN_MS = 5 * 60 * 1000;
+const AZURE_GEN_KEY = 'sala_azure_gen_v1';
+
+function hasAzure() {
+  return !!String(S.settings.azureKey || '').trim() && !!String(S.settings.azureRegion || '').trim();
+}
+
+function azureCooling() {
+  return Date.now() - ttsAzureFailAt < AZURE_COOLDOWN_MS;
+}
+
+/** Azure dùng được ngay: có khoá + vùng và không đang trong thời gian nghỉ sau lỗi. */
+function azureEnabled() {
+  return hasAzure() && !azureCooling();
+}
+
+/** Azure đứng trước Gemini khi bạn bật ưu tiên (mặc định bật khi đã có khoá Azure). */
+function azurePrimary() {
+  return azureEnabled() && S.settings.azureFirst !== false;
+}
+
+function azureVoiceFor(id = S.settings.azureVoice) {
+  return normalizeAzureVoice(id || DEFAULT_AZURE_VOICE);
+}
+
+function passageAzureVoice(line) {
+  const v = azureVoiceFor();
+  return Number(line?.who) === 1 ? azurePartnerVoice(v) : v;
+}
+
+function azurePlaybackRate(rateMul = 1) {
+  const rate = Math.min(1.2, Math.max(0.6, Number(S.settings.rate) || 0.9));
+  return Math.min(1.5, Math.max(0.55, (rate * rateMul) / 0.9));
+}
+
+function azureFailNotice(e) {
+  if (e?.message === 'Đã dừng.') return;
+  ttsAzureFailAt = Date.now();
+  if (Date.now() - ttsAzureNoticeAt > 60000) {
+    ttsAzureNoticeAt = Date.now();
+    toast(
+      e?.code === 'quota'
+        ? 'Giọng Azure đã vượt mức miễn phí hôm nay — Sala chuyển sang giọng khác nhé.'
+        : 'Chưa dùng được giọng Azure — Sala chuyển sang giọng khác nhé.'
+    );
+  }
+}
+
+/** Lấy audio một câu từ cache Azure; thiếu thì sinh mới rồi lưu lại để lần sau không tốn lượt. */
+async function azureClip(text, voice) {
+  const key = azureCacheKey(text, voice);
+  const cached = await cachedTtsUrl(key);
+  if (cached) return { url: cached, key, cached: true };
+  const blob = await azureTts({
+    key: String(S.settings.azureKey || '').trim(),
+    region: String(S.settings.azureRegion || '').trim(),
+    voice,
+    text,
+  });
+  await saveTtsBlob(key, blob);
+  const url = URL.createObjectURL(blob);
+  ttsMemPut(key, url);
+  return { url, key, cached: false };
+}
+
+async function ttsCacheHas(key) {
+  if (ttsMem.has(key)) return true;
+  if (typeof caches === 'undefined') return false;
+  try {
+    const cache = await caches.open(TTS_CACHE_NAME);
+    return !!(await cache.match(ttsReq(key)));
+  } catch {
+    return false;
+  }
+}
+
+/** Toàn bộ corpus học tập (390 câu + các dòng đọc nhại) để tạo sẵn giọng. */
+function azureCorpus() {
+  const primary = azureVoiceFor();
+  const out = [];
+  const seen = new Set();
+  const push = (text, voice) => {
+    const t = String(text || '').trim();
+    if (!t) return;
+    const key = azureCacheKey(t, voice);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ text: t, voice });
+  };
+  for (const s of SENTENCES) push(s.k, primary);
+  for (const p of PASSAGES) for (const l of p.lines) push(speakLineText(l), passageAzureVoice(l));
+  return out;
+}
+
+function loadAzureGen() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AZURE_GEN_KEY) || 'null');
+    if (raw && typeof raw === 'object') return raw;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function saveAzureGen(info) {
+  try {
+    localStorage.setItem(AZURE_GEN_KEY, JSON.stringify(info));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tạo sẵn giọng cho toàn bộ corpus; dừng giữa chừng được và chạy tiếp lần sau (đã có trong cache sẽ bỏ qua). */
+async function azurePrefetch({ onProgress, signal } = {}) {
+  const clips = azureCorpus();
+  const azKey = String(S.settings.azureKey || '').trim();
+  const azRegion = normalizeAzureRegion(S.settings.azureRegion);
+  let done = 0;
+  let created = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const clip of clips) {
+    if (signal?.aborted) break;
+    const key = azureCacheKey(clip.text, clip.voice);
+    try {
+      if (await ttsCacheHas(key)) skipped++;
+      else {
+        const blob = await azureTts({ key: azKey, region: azRegion, voice: clip.voice, text: clip.text });
+        await saveTtsBlob(key, blob);
+        created++;
+      }
+    } catch (e) {
+      if (e?.code === 'aborted') break;
+      failed++;
+      if (e?.code === 'quota' || e?.code === 'invalid' || e?.code === 'nokey') break;
+    }
+    done++;
+    onProgress?.({ done, total: clips.length, created, skipped, failed });
+    if (done < clips.length) await new Promise((r) => setTimeout(r, 120));
+  }
+  const info = { at: Date.now(), total: clips.length, done, created, skipped, failed, voice: azureVoiceFor() };
+  saveAzureGen(info);
+  return info;
+}
+
 /* -------- Lượt đọc miễn phí của giọng Gemini (tính theo mô hình, dùng chung mọi giọng) -------- */
 
 const TTS_QUOTA_KEY = 'sala_tts_quota_v1';
@@ -536,6 +698,30 @@ async function speakTextLocal(content, { rateMul = 1, seq, state }) {
   }
 }
 
+/** Đọc bằng giọng Azure. Trả null khi Azure chưa dùng được (để rơi xuống giọng khác), true/false khi đã thử phát. */
+async function speakTextAzure(content, { rateMul = 1, seq, state, voice = '' } = {}) {
+  if (!azureEnabled()) return null;
+  state('loading');
+  try {
+    const clip = await azureClip(content, azureVoiceFor(voice));
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
+    state('playing');
+    const ok = await playAudioUrl(clip.url, seq, azurePlaybackRate(rateMul));
+    state('done');
+    return ok;
+  } catch (e) {
+    if (seq !== ttsSeq || e?.code === 'aborted') {
+      state('done');
+      return false;
+    }
+    azureFailNotice(e);
+    return null;
+  }
+}
+
 function playAudioUrl(url, seq, playbackRate = 1, onTime) {
   return new Promise((resolve) => {
     stopAudio();
@@ -610,7 +796,7 @@ function ttsModelList() {
   return [...new Set([S.settings.ttsModel || TTS_MODELS[0], ...TTS_MODELS])].filter(Boolean);
 }
 
-async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = '', forceMachine = false, preferLocal = false } = {}) {
+async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = '', azureVoice: azureOverride = '', forceMachine = false, preferLocal = false } = {}) {
   const content = String(text || '').trim();
   if (!content) return false;
   const seq = ++ttsSeq;
@@ -623,6 +809,15 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
   const state = (st) => {
     if (seq === ttsSeq) onState?.(st);
   };
+
+  if (azurePrimary() && !forceMachine && !offline) {
+    const azOk = await speakTextAzure(content, { rateMul, seq, state, voice: azureOverride });
+    if (azOk !== null) return azOk;
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
+  }
 
   if (preferLocal && !forceMachine) {
     const localOk = await speakTextLocal(content, { rateMul, seq, state });
@@ -703,7 +898,7 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
   return machineSpeak(content, speed, seq, state);
 }
 
-async function speakWithBtn(text, btn, { rateMul = 1, voice = '', preferLocal = false } = {}) {
+async function speakWithBtn(text, btn, { rateMul = 1, voice = '', azureVoice = '', preferLocal = false } = {}) {
   if (!text) return;
   if (btn && btn.classList.contains('playing')) {
     stopVoice();
@@ -716,6 +911,7 @@ async function speakWithBtn(text, btn, { rateMul = 1, voice = '', preferLocal = 
     await speakText(text, {
       rateMul,
       voice,
+      azureVoice,
       preferLocal,
       onState: (st) => {
         if (st === 'done' && btn) btn.classList.remove('playing');
@@ -738,8 +934,14 @@ function handleSayClick(btn) {
   }
   if (!text) return;
   const rateMul = Number(btn.dataset.rate) > 0 ? Number(btn.dataset.rate) : 1;
-  const preferLocal = btn.dataset.passage === '1' && S.settings.passageOffline !== false;
-  speakWithBtn(text, btn, { rateMul, voice: btn.dataset.voice || '', preferLocal });
+  const isPassage = btn.dataset.passage === '1';
+  const preferLocal = isPassage && S.settings.passageOffline !== false && !azurePrimary();
+  speakWithBtn(text, btn, {
+    rateMul,
+    voice: btn.dataset.voice || '',
+    azureVoice: btn.dataset.avoice || '',
+    preferLocal,
+  });
 }
 
 /* ============================== Router & header ============================== */
@@ -1653,6 +1855,40 @@ async function playPassageLocal(p, body, { rateMul = 1, seq, onFirstPlay } = {})
   return playedAny;
 }
 
+/** Đọc cả đoạn bằng giọng Azure: mỗi dòng một giọng (vai A/B khác nhau), phát từ cache là không tốn gì. */
+async function playPassageAzure(p, body, { rateMul = 1, seq, onFirstPlay } = {}) {
+  if (!azureEnabled()) return false;
+  const pbRate = azurePlaybackRate(rateMul);
+  let playedAny = false;
+  let started = false;
+  for (let i = 0; i < p.lines.length; i++) {
+    if (ttsSeq !== seq || !body.isConnected) return playedAny;
+    const row = body.querySelector(`.ps-line[data-line="${i}"]`);
+    body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
+    if (row) {
+      row.classList.add('playing');
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    let clip;
+    try {
+      clip = await azureClip(speakLineText(p.lines[i]), passageAzureVoice(p.lines[i]));
+    } catch (e) {
+      if (ttsSeq !== seq) return playedAny;
+      azureFailNotice(e);
+      return playedAny;
+    }
+    if (ttsSeq !== seq || !body.isConnected) return playedAny;
+    if (!started) {
+      started = true;
+      onFirstPlay?.();
+    }
+    const ok = await playAudioUrl(clip.url, seq, pbRate);
+    if (ok) playedAny = true;
+    if (!ok || ttsSeq !== seq || !body.isConnected) return playedAny;
+  }
+  return playedAny;
+}
+
 async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   const p = getPassage(sess.passageId);
   const body = document.getElementById('sess-body');
@@ -1683,6 +1919,14 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   const key = String(S.settings.aiKey || '').trim();
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   let useMachine = Boolean(!key || offline || ttsGeminiBroken || geminiQuotaCooling());
+
+  if (azurePrimary()) {
+    const azPlayed = await playPassageAzure(p, body, { rateMul, seq, onFirstPlay: () => setBusy(false) });
+    clearPlaying();
+    if (azPlayed) return;
+    if (seq !== ttsSeq || !body.isConnected) return;
+    setBusy(false);
+  }
 
   if (S.settings.passageOffline !== false) {
     const localOk = await localVoiceAvailable();
@@ -1801,7 +2045,7 @@ function renderReadStep(body, sess) {
     ? `<button class="blind-cover" type="button" id="blind-cover">${icon('eyeOff', 26)}<span>Đang nghe không nhìn chữ</span><small>Chạm để hiện chữ</small></button>`
     : `<div class="ps-lines">${p.lines
         .map(
-          (l, i) => `<button class="ps-line w${l.who ? 1 : 0}" type="button" data-line="${i}" data-passage="1" data-say="${esc(speakLineText(l))}" data-voice="${esc(passageVoice(l))}" aria-label="Nghe dòng ${i + 1}">
+          (l, i) => `<button class="ps-line w${l.who ? 1 : 0}" type="button" data-line="${i}" data-passage="1" data-say="${esc(speakLineText(l))}" data-voice="${esc(passageVoice(l))}" data-avoice="${esc(passageAzureVoice(l))}" aria-label="Nghe dòng ${i + 1}">
             <span class="ps-who">${esc(p.cast[l.who] || `Người ${l.who + 1}`)}</span>
             <span class="ps-vi">${esc(l.vi)}</span>
             <span class="ps-p">${esc(l.p)}</span>
@@ -1828,7 +2072,10 @@ function renderReadStep(body, sess) {
     </div>
   `;
 
-  if (S.settings.passageOffline !== false) {
+  if (azurePrimary()) {
+    const note = body.querySelector('#read-voice-note');
+    if (note) note.textContent = 'Đang dùng giọng neural Microsoft Azure cho đoạn này — vai A/B hai giọng khác nhau, phát từ cache nên không tốn lượt Gemini.';
+  } else if (S.settings.passageOffline !== false) {
     localVoiceAvailable().then((ok) => {
       const note = body.querySelector('#read-voice-note');
       if (ok && note && body.isConnected) {
@@ -1892,8 +2139,8 @@ function renderPassageShadowStep(body, sess) {
       <p class="shadow-p">${esc(line.p)}</p>
       <p class="shadow-k">${esc(line.k)}</p>
       <div class="shadow-keys">
-        <button class="say-btn" type="button" data-passage="1" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" aria-label="Nghe câu này">${icon('volume', 26)}</button>
-        <button class="say-btn" type="button" data-passage="1" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" data-rate="0.72" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
+        <button class="say-btn" type="button" data-passage="1" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" data-avoice="${esc(passageAzureVoice(line))}" aria-label="Nghe câu này">${icon('volume', 26)}</button>
+        <button class="say-btn" type="button" data-passage="1" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" data-avoice="${esc(passageAzureVoice(line))}" data-rate="0.72" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
         ${canMic ? `<button class="mic-btn" type="button" id="btn-mic" aria-label="Nói theo và chấm thử">${icon('mic', 26)}</button>` : ''}
       </div>
       <div id="mic-out"></div>
@@ -3211,12 +3458,15 @@ function setupLocalVoiceBox(root) {
         : `${icon('volume', 15)} Nghe thử`;
     const passageOn = S.settings.passageOffline !== false;
     const passageRow = hasAI()
-      ? `<div class="chip-row" style="margin-bottom:8px"><button class="chip ${passageOn ? 'on' : ''}" type="button" data-passage-offline>${passageOn ? 'Đang bật' : 'Đang tắt'}: Đọc nhại dùng giọng offline</button></div>
-        <p class="hint" style="margin:0 0 8px">${
-          passageOn
-            ? 'Đọc nhại (Nghe cả đoạn, Nghe chậm, từng dòng, Nhại theo) dùng giọng offline — miễn phí, không tốn lượt Gemini.'
-            : 'Đọc nhại đang dùng giọng Gemini (tốn lượt); giọng offline chỉ dùng khi Gemini hết lượt hoặc chưa có khoá.'
-        }</p>`
+      ? azurePrimary()
+        ? `<div class="chip-row" style="margin-bottom:8px"><span class="chip on">Đang dùng giọng Azure</span></div>
+           <p class="hint" style="margin:0 0 8px">Đọc nhại đang ưu tiên giọng Azure (tự nhiên hơn) và phát từ cache nên không tốn lượt. Tắt “ưu tiên giọng Azure” ở mục trên nếu bạn muốn quay lại giọng offline cho phần này.</p>`
+        : `<div class="chip-row" style="margin-bottom:8px"><button class="chip ${passageOn ? 'on' : ''}" type="button" data-passage-offline>${passageOn ? 'Đang bật' : 'Đang tắt'}: Đọc nhại dùng giọng offline</button></div>
+           <p class="hint" style="margin:0 0 8px">${
+             passageOn
+               ? 'Đọc nhại (Nghe cả đoạn, Nghe chậm, từng dòng, Nhại theo) dùng giọng offline — miễn phí, không tốn lượt Gemini.'
+               : 'Đọc nhại đang dùng giọng Gemini (tốn lượt); giọng offline chỉ dùng khi Gemini hết lượt hoặc chưa có khoá.'
+           }</p>`
       : '';
     box.innerHTML = `${passageRow}<div class="set-row">
         <button class="btn sm soft" type="button" data-local-preview ${previewBusy ? 'disabled' : ''}>${pLabel}</button>
@@ -3258,10 +3508,12 @@ function setupLocalVoiceBox(root) {
   }
 
   render();
+  localBoxRefresh = render;
   const unsub = onLocalTtsState(() => render());
   localBoxUnsub = () => {
     unsub();
     clearTimeout(armTimer);
+    localBoxRefresh = null;
   };
   localTtsIsCached()
     .then((c) => {
@@ -3294,6 +3546,16 @@ function openSettings(section = '') {
         .map((v) => `<option value="${esc(v.voiceURI)}" ${S.settings.voiceURI === v.voiceURI ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`)
         .join('')}</select>`
     : `<p class="hint" style="margin:0">Máy này chưa có giọng Khmer trong hệ thống — khi không dùng giọng Gemini, Sala sẽ phát giọng Google Dịch (cần mạng).</p>`;
+
+  const azure = hasAzure();
+  const azureRegion = normalizeAzureRegion(S.settings.azureRegion || DEFAULT_AZURE_REGION);
+  const azureVoice = normalizeAzureVoice(S.settings.azureVoice || DEFAULT_AZURE_VOICE);
+  const genInfo = loadAzureGen();
+  const azureHint = azure
+    ? `Toàn bộ 390 câu + 132 dòng đọc nhại thành 461 đoạn riêng biệt, chỉ ~8,3 nghìn ký tự — khoảng 2% mức miễn phí 500 nghìn ký tự/tháng. Bấm “Tạo sẵn toàn bộ giọng” một lần để nghe tức thì, không phụ thuộc lượt mỗi ngày.${
+        genInfo && genInfo.total ? ` Lần tạo gần nhất: ${genInfo.created} đoạn mới, ${genInfo.skipped} đoạn có sẵn, ${genInfo.failed} đoạn lỗi.` : ''
+      }`
+    : 'Giọng neural của Microsoft cho tiếng Khmer (Sreymom nữ, Piseth nam) — tự nhiên hơn giọng đọc trong máy và không bị giới hạn ~10 lượt/ngày như Gemini.';
 
   openSheet(`
     <div class="sheet-head">
@@ -3359,6 +3621,34 @@ function openSettings(section = '') {
             <p class="hint">Áp dụng cho mọi nút nghe. Nút “Nghe chậm” luôn chậm hơn khoảng 0,65 lần.</p>
           </div>
           <div class="field">
+            <label for="set-azurekey">Giọng Microsoft Azure (tự nhiên, miễn phí 500 nghìn ký tự/tháng)</label>
+            <div class="input-row">
+              <input class="input" id="set-azurekey" type="password" autocomplete="off" spellcheck="false" placeholder="Dán khoá Azure…" value="${esc(S.settings.azureKey)}">
+              <button class="btn sm soft" type="button" id="set-azurekey-toggle" aria-label="Hiện hoặc ẩn khoá Azure">${icon('eye', 17)}</button>
+            </div>
+            <p class="hint">Tạo miễn phí tại <b>portal.azure.com</b> → “Create a resource” → tìm <b>Speech</b> → chọn mức <b>Free F0</b> → vào “Keys and Endpoint” để lấy <b>Key 1</b> và <b>Location</b>. Khoá chỉ nằm trong máy bạn.</p>
+            <div class="input-row" style="margin-top:8px">
+              <select class="input" id="set-azureregion">${AZURE_REGIONS.map(
+                (r) => `<option value="${r.id}" ${r.id === azureRegion ? 'selected' : ''}>${esc(r.label)} (${r.id})</option>`
+              ).join('')}</select>
+              <select class="input" id="set-azurevoice">${AZURE_VOICES.map(
+                (v) => `<option value="${v.id}" ${v.id === azureVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`
+              ).join('')}</select>
+            </div>
+            <div class="set-row" style="margin-top:8px">
+              <button class="btn sm soft" type="button" id="set-azuretry">${icon('volume', 15)} Nghe thử</button>
+              <button class="btn sm soft" type="button" id="set-azuregen">${icon('download', 15)} Tạo sẵn toàn bộ giọng</button>
+            </div>
+            <div class="key-state ${azure ? 'ok' : ''}" id="set-azurestate">${
+              azure
+                ? `${icon('check', 15)} <span>Đã sẵn sàng — giọng neural Microsoft, phát tức thì từ cache.</span>`
+                : '<span>Chưa có khoá Azure — Sala dùng giọng Gemini/offline như cũ.</span>'
+            }</div>
+            <div class="chip-row" id="set-azurefirst-row" style="margin-top:8px"></div>
+            <p class="hint" id="set-azurehint">${esc(azureHint)}</p>
+            <div id="set-azureprog"></div>
+          </div>
+          <div class="field">
             <label for="set-voiceURI">Giọng Khmer trong máy (dự phòng)</label>
             ${sysVoiceHtml}
             <p class="hint">Dùng khi chưa có khoá Gemini, giọng Gemini hết lượt và chưa tải giọng offline.</p>
@@ -3391,7 +3681,7 @@ function openSettings(section = '') {
         <div class="set-card about-card">
           <div class="about-brand">
             <span class="brand-logo">${icon('angkor', 24)}</span>
-            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.3 · Tony Studio</em></div>
+            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.4 · Tony Studio</em></div>
           </div>
           <p>Dựa trên bộ 210 câu thực dụng của <b>Khmer Bồi</b> (Tony Studio), nâng cấp thành lộ trình 65 ngày với 390 câu: chào hỏi, làm vườn, lương, đi chợ — thêm kinh doanh &amp; cuộc sống, lật thẻ, nghe &amp; chọn nghĩa, nhại theo, gặp lại theo nhịp 1–3–7–14 ngày, 12 đoạn đọc nhại dài, Sổ tay cá nhân và gia sư Sokha.</p>
           <p>Chủ đề mở rộng biên soạn theo khung các nguồn dạy tiếng Khmer uy tín: Basic Khmer (MSU), FSI Cambodian Basic Course, Peace Corps Khmer và Preply.</p>
@@ -3559,6 +3849,133 @@ function openSettings(section = '') {
   root.querySelector('#set-voiceURI')?.addEventListener('change', (e) => {
     S.settings.voiceURI = e.target.value;
     persist();
+  });
+
+  const azKeyInput = root.querySelector('#set-azurekey');
+  const azHintEl = root.querySelector('#set-azurehint');
+  const azProgEl = root.querySelector('#set-azureprog');
+  const setAzureState = (cls, msg) => {
+    const el = root.querySelector('#set-azurestate');
+    if (!el) return;
+    el.className = `key-state ${cls}`;
+    el.innerHTML = `${icon(cls === 'ok' ? 'check' : cls === 'bad' ? 'x' : 'key', 15)} <span>${esc(msg)}</span>`;
+  };
+  root.querySelector('#set-azurekey-toggle')?.addEventListener('click', () => {
+    if (azKeyInput) azKeyInput.type = azKeyInput.type === 'password' ? 'text' : 'password';
+  });
+  azKeyInput?.addEventListener('change', () => {
+    const k = azKeyInput.value.trim();
+    if (k === S.settings.azureKey) return;
+    S.settings.azureKey = k;
+    ttsAzureFailAt = 0;
+    persist();
+    if (k) setAzureState('', 'Đã lưu khoá Azure — bấm “Nghe thử” để kiểm tra nhé.');
+    else setAzureState('', 'Chưa có khoá Azure — Sala dùng giọng Gemini/offline như cũ.');
+    renderAzureFirst();
+    rerenderBehind();
+    localBoxRefresh?.();
+  });
+  root.querySelector('#set-azureregion')?.addEventListener('change', (e) => {
+    S.settings.azureRegion = normalizeAzureRegion(e.target.value);
+    ttsAzureFailAt = 0;
+    persist();
+    rerenderBehind();
+  });
+  root.querySelector('#set-azurevoice')?.addEventListener('change', (e) => {
+    S.settings.azureVoice = normalizeAzureVoice(e.target.value);
+    persist();
+    rerenderBehind();
+  });
+  const azFirstRow = root.querySelector('#set-azurefirst-row');
+  const renderAzureFirst = () => {
+    if (!azFirstRow) return;
+    if (!hasAzure()) {
+      azFirstRow.innerHTML = '';
+      return;
+    }
+    const on = S.settings.azureFirst !== false;
+    azFirstRow.innerHTML = `<button class="chip ${on ? 'on' : ''}" type="button" id="set-azurefirst">${on ? 'Đang bật' : 'Đang tắt'}: ưu tiên giọng Azure</button>`;
+    azFirstRow.querySelector('#set-azurefirst')?.addEventListener('click', () => {
+      S.settings.azureFirst = !(S.settings.azureFirst !== false);
+      persist();
+      renderAzureFirst();
+      rerenderBehind();
+      localBoxRefresh?.();
+    });
+  };
+  renderAzureFirst();
+  root.querySelector('#set-azuretry')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (!hasAzure()) {
+      setAzureState('bad', 'Dán khoá Azure và chọn vùng trước đã nhé.');
+      return;
+    }
+    btn.disabled = true;
+    const old = btn.innerHTML;
+    btn.innerHTML = `${icon('refresh', 15)} Đang tạo giọng…`;
+    btn.querySelector('svg')?.classList.add('spin');
+    try {
+      stopVoice();
+      const seq = ttsSeq;
+      const clip = await azureClip(SAMPLE_SENTENCE.k, azureVoice);
+      if (seq !== ttsSeq || !root.isConnected) return;
+      ttsAzureFailAt = 0;
+      setAzureState('ok', 'Khoá Azure hoạt động tốt — giọng neural đã sẵn sàng!');
+      await playAudioUrl(clip.url, seq, azurePlaybackRate(1));
+    } catch (err) {
+      if (err?.message !== 'Đã dừng.') setAzureState('bad', err?.userMessage || 'Chưa nghe thử được — kiểm tra khoá và vùng nhé.');
+    } finally {
+      btn.disabled = false;
+      if (btn.isConnected) btn.innerHTML = old;
+    }
+  });
+
+  let azGenAbort = null;
+  const renderAzureProg = (info) => {
+    if (!azProgEl || !info) return;
+    const total = Number(info.total) || 0;
+    const pct = total ? Math.round(((Number(info.done) || 0) / total) * 100) : 0;
+    azProgEl.innerHTML = `<div class="bar ok"><i style="width:${pct}%"></i></div>
+      <p class="hint" style="margin:6px 0 0">Đang tạo giọng… ${info.done}/${total} (${pct}%) — ${
+      info.skipped ? `${info.skipped} đoạn có sẵn, ` : ''
+    }thêm mới ${info.created} đoạn${info.failed ? `, ${info.failed} đoạn lỗi` : ''}. Cứ để yên tab này nhé.</p>`;
+  };
+  root.querySelector('#set-azuregen')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (!hasAzure()) {
+      setAzureState('bad', 'Dán khoá Azure và chọn vùng trước đã nhé.');
+      return;
+    }
+    if (azGenAbort) {
+      azGenAbort.abort();
+      azGenAbort = null;
+      btn.innerHTML = `${icon('download', 15)} Tạo tiếp phần còn lại`;
+      return;
+    }
+    const clips = azureCorpus();
+    azGenAbort = new AbortController();
+    btn.innerHTML = `${icon('x', 15)} Dừng tạo giọng`;
+    renderAzureProg({ done: 0, total: clips.length, created: 0, failed: 0 });
+    try {
+      const info = await azurePrefetch({ signal: azGenAbort.signal, onProgress: renderAzureProg });
+      if (!root.isConnected) return;
+      toast(
+        info.failed
+          ? `Tạo được ${info.created} đoạn mới, ${info.skipped} đoạn có sẵn, ${info.failed} đoạn lỗi — kiểm tra khoá/vùng rồi bấm tiếp nhé.`
+          : info.skipped
+            ? `Đã có sẵn đủ ${info.total} đoạn giọng trong máy — nghe tức thì, không tốn lượt Gemini.`
+            : `Đã tạo xong ${info.total} đoạn giọng — nghe tức thì, không tốn lượt Gemini.`
+      );
+      if (azHintEl) {
+        azHintEl.textContent = `Đã tạo sẵn ${info.created + info.skipped}/${info.total} đoạn cho giọng ${azureVoiceLabel(
+          S.settings.azureVoice
+        )}. Đổi giọng thì bấm “Tạo tiếp phần còn lại” để bổ sung.`;
+      }
+    } finally {
+      azGenAbort = null;
+      if (btn.isConnected) btn.innerHTML = `${icon('download', 15)} Tạo tiếp phần còn lại`;
+      if (azProgEl) azProgEl.innerHTML = '';
+    }
   });
 
   setupLocalVoiceBox(root);
