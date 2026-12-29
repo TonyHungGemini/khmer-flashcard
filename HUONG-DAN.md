@@ -1,0 +1,112 @@
+# Sala — Tiếng Khmer mỗi ngày
+
+PWA học 390 câu tiếng Khmer thực dụng (65 ngày × 6 câu/ngày) với **phiên âm bồi**, chữ Khmer, nghĩa tiếng Việt, lộ trình, 12 đoạn hội thoại **đọc nhại**, Sổ tay nhắc lại theo kiểu lặp ngắt quãng, gia sư AI **Sokha** và giọng đọc tiếng Khmer.
+
+- 210 câu gốc (giữ nguyên thứ tự, idx 0–209).
+- 180 câu mở rộng: 90 câu **kinh doanh** (chợ & mặc cả, bán hàng, mua sỉ, giao hàng, thanh toán, ngân hàng, vay vốn, hợp đồng, kinh doanh mủ cao su) và 90 câu **cuộc sống** (gia đình, sức khỏe, gọi món, thuê phòng, thời tiết, xe cộ, chùa & lễ hội, học tập, giấy tờ, an toàn).
+
+## Đường dẫn
+
+- Bản chạy: https://tonyhunggemini.github.io/khmer-flashcard/
+- Toàn bộ đường dẫn trong app đều là đường dẫn tương đối (`./`) nên chạy được ở thư mục con của GitHub Pages.
+
+## Tính năng chính
+
+1. **Hôm nay** — mỗi ngày một buổi học 6 câu mới, gồm các bước:
+   - **Làm quen**: lật thẻ xem phiên âm bồi, chữ Khmer, nghĩa; nghe đọc; đánh dấu “Thuộc rồi” / “Chưa thuộc”.
+   - **Nghe & chọn nghĩa**: nghe câu Khmer rồi chọn nghĩa tiếng Việt đúng (3 lựa chọn).
+   - **Nhại theo**: nghe mẫu rồi nhại; có thể bấm micro để máy so khớp (trình duyệt hỗ trợ nhận giọng nói).
+   - **Gặp lại**: ôn nhanh các câu đến hạn (nếu có).
+   - **Sổ tay**: chọn câu muốn giữ lại để ôn tiếp.
+2. **Lộ trình** — 65 ngày theo chủ đề (40 nhóm câu), lọc theo nhóm câu, mở chi tiết từng ngày, ôn nhanh: đến hạn / câu chưa thuộc / trộn ngẫu nhiên.
+3. **Đọc nhại** — 12 đoạn hội thoại dài (6 đoạn kinh doanh, 6 đoạn cuộc sống), ghép từ các câu trong bộ câu và vài câu nối ngắn, lọc theo chủ đề:
+   - **Đọc đoạn**: nghe cả đoạn hoặc nghe chậm; chạm từng dòng để nghe lại; bật **Ẩn chữ** để luyện tai (chạm để hiện chữ).
+   - **Nhại theo từng câu**: nghe câu mẫu, nghe chậm, nói theo và bấm micro để máy chấm thử; lưu câu hay vào Sổ tay (đánh dấu “Từ đoạn đọc”).
+   - Đọc xong một đoạn được đánh dấu **Đã đọc** (không tính thay buổi học của ngày, không làm mất chuỗi ngày).
+   - Cuối trang có phần **Nguồn tham khảo** ghi rõ các tài liệu đã dùng để biên soạn.
+4. **Sổ tay** — mọi câu đã lưu + câu AI thêm vào + câu lưu từ đoạn đọc; tìm kiếm tiếng Việt không dấu, chữ Khmer, phiên âm bồi; lọc đã lưu / đến hạn / chưa thuộc / tất cả.
+5. **Gia sư (Sokha)** — cần khoá Gemini miễn phí (lấy tại https://aistudio.google.com/apikey):
+   - **Trò chuyện**: 5 cảnh (Tán gẫu, Giao việc trong vườn, Lương & hợp đồng, Đi chợ, Hỏi nghĩa); Sokha trả lời theo định dạng 3 dòng `ខ្មែរ:` / `Bồi:` / `Nghĩa:`.
+   - **Tình huống AI**: tạo hội thoại thực dụng 5–6 lượt cho 6 tình huống (chào hỏi, nhận việc, hỏi lương, xin nghỉ ốm, đi chợ, chỉ đường); lưu cả tình huống vào Sổ tay.
+   - **Hỏi Sokha về câu này**: giải thích từng phần, khi nào dùng, câu tương tự, mẹo nhớ (hiện khi bấm trong thẻ bài học).
+6. **Hành trình** — vườn sen lớn dần theo chuỗi ngày học, thống kê 14 ngày qua, tiến độ theo chủ đề, lời nhắn mỗi ngày.
+7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (nam/nữ), tốc độ đọc, giọng hệ thống, tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
+
+## Giọng đọc tiếng Khmer
+
+Thứ tự ưu tiên khi bấm loa:
+
+1. **Giọng Gemini TTS** (khi đã có khoá AI) — giọng người thật, lưu tạm vào Cache Storage để nghe lại không tốn lượt.
+2. **Giọng Khmer của máy** (Web Speech `km-KH`) nếu thiết bị có cài.
+3. **Giọng Google Dịch** (cần mạng) khi không có hai cách trên.
+
+## Dữ liệu & đồng bộ từ bản cũ
+
+- Dữ liệu học lưu trong `localStorage` của trình duyệt với khoá `sala_state_v1`.
+- Lần đầu mở Sala trên máy đã dùng bản Khmer-Flashcard cũ: tiến độ cũ trong `khmer_state` (`results` + `currentDay`) được **tự động chuyển** sang Sala; khoá cũ `khmer_state` được giữ nguyên, không xoá.
+- Nút **Sao lưu** tải tệp `sala-sao-luu-YYYY-MM-DD.json` (không gồm khoá Gemini). **Nhập bản sao lưu** đọc tệp đó để khôi phục.
+- Nút **Xoá dữ liệu học** giữ lại khoá AI và giọng đọc, chỉ xoá tiến độ, thẻ, Sổ tay, lịch sử trò chuyện.
+
+## Cài như ứng dụng (PWA)
+
+- Điện thoại: mở trang → trình đơn trình duyệt → **Thêm vào màn hình chính**.
+- Máy tính (Chrome/Edge): biểu tượng cài đặt trên thanh địa chỉ, hoặc **Cài đặt → Cài Sala vào máy này**.
+- Service worker (`sw.js`) lưu các tệp giao diện để mở nhanh / xem được khi mạng yếu; phần gọi AI và giọng Gemini cần mạng.
+
+## Chạy thử & kiểm thử
+
+Yêu cầu: Node.js 22+ (không cần cài thêm gói nào).
+
+```bash
+# Chạy máy chủ tĩnh tại http://127.0.0.1:4175/
+npm start
+# hoặc đổi cổng: PORT=8080 npm start
+
+# Chạy 80 bài kiểm thử đơn vị
+npm test
+```
+
+Kiểm tra nhanh trước khi phát hành:
+
+1. `npm test` — tất cả xanh.
+2. Mở `http://127.0.0.1:4175/` trên trình duyệt, hoàn tất 4 bước đầu vào, học thử một ngày.
+3. Mở DevTools → Application → kiểm tra `manifest.webmanifest`, service worker và `sala_state_v1`.
+
+## Cấu trúc thư mục
+
+```
+index.html            Khung trang (chỉ có cấu trúc, không chứa dữ liệu câu)
+styles.css            Giao diện "Sala" (giấy gạo, chàm, nghệ, ngọc), có chế độ tối
+app.js                Điều khiển giao diện, buổi học, giọng đọc, cài đặt
+js/sentences.data.js  390 câu {vi, p, k, g}: 210 câu gốc + 180 câu kinh doanh & cuộc sống
+js/passages.data.js   12 đoạn hội thoại đọc nhại (ghép câu theo idx + câu nối)
+js/content.js         Chia ngày, nhóm câu, cấp độ, cảnh trò chuyện, tình huống, đoạn đọc nhại, nguồn tham khảo
+js/text.js            Tìm kiếm không dấu, so khớp phát âm, ngày tháng
+js/store.js           Lưu trữ, chuyển dữ liệu cũ, SRS, thống kê, sao lưu
+js/ai.js              Gọi Gemini: trò chuyện, tình huống, giải thích câu
+js/tts.js             Gemini TTS → WAV
+js/speech.js          Web Speech + giọng Google Dịch dự phòng, nhận giọng nói
+js/quiz.js            Tạo câu hỏi nghe & chọn, chọn câu nhại, chọn câu ôn
+js/icons.js           Bộ biểu tượng SVG nét mảnh
+sw.js                 Service worker
+manifest.webmanifest  Khai báo PWA
+server.mjs            Máy chủ tĩnh để chạy thử
+icons/                Biểu tượng SVG + PNG 192/512 + apple-touch-icon
+tests/                80 bài kiểm thử (node --test)
+```
+
+## Nguồn tham khảo
+
+Chủ đề kinh doanh & cuộc sống và cách ghép đoạn được biên soạn theo khung các tài liệu dạy tiếng Khmer uy tín (cũng hiển thị trong app ở trang **Đọc nhại**):
+
+- **Basic Khmer** — Đại học Michigan State (MSU) Open Books: https://openbooks.lib.msu.edu/basickhmer/
+- **FSI Cambodian Basic Course** — Foreign Service Institute: https://www.fsi-language-courses.org/fsi-cambodian-basic-course/
+- **Peace Corps Khmer** — Live Lingua: https://www.livelingua.com/peace-corps/
+- **Khmer Words for Beginners** — Preply: https://preply.com/en/blog/khmer-words/
+- **Khmer Talk School** — câu giao tiếp theo tình huống hằng ngày (tham khảo cách chọn chủ đề; không hiển thị link trong app).
+
+## Phát hành lên GitHub Pages
+
+Kho: `https://github.com/TonyHungGemini/khmer-flashcard` (nhánh `main`).
+
+Đưa các tệp mới lên thẳng thư mục gốc của kho (xoá `manifest.json` và bộ biểu tượng base64 cũ), giữ nguyên tên kho vì đường dẫn Pages vẫn là `/khmer-flashcard/`. Sau khi đẩy lên, GitHub Pages tự phục vụ bản mới; người dùng đã cài có thể cần mở lại một hai lần để service worker cập nhật.
