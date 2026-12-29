@@ -427,3 +427,57 @@ test('geminiDialogueTts từ chối đầu vào thiếu và dịch lỗi HTTP h�
   );
   assert.equal(eEmpty.message, 'Giọng đọc chưa sinh ra được. Thử lại nhé.');
 });
+
+test('geminiTts báo onAttempt cho từng mô hình đã thử (thành công và hết lượt)', async () => {
+  const tries = [];
+  const f = captureFetch((call, n) =>
+    n === 1 ? jsonRes(429, { error: { message: 'quota' } }) : okAudio(b64([5]), 'audio/wav')
+  );
+  const blob = await geminiTts({
+    key: 'k',
+    models: ['m1', 'm2'],
+    voice: 'Leda',
+    text: 'ក',
+    fetchImpl: f,
+    onAttempt: (a) => tries.push(a),
+  });
+  assert.equal(blob.ttsModel, 'm2');
+  assert.deepEqual(tries, [
+    { model: 'm1', voice: 'Leda', ok: false, code: 'quota' },
+    { model: 'm2', voice: 'Leda', ok: true },
+  ]);
+});
+
+test('geminiTts bỏ qua lỗi ném ra từ onAttempt', async () => {
+  const f = captureFetch(okAudio(b64([6]), 'audio/wav'));
+  const blob = await geminiTts({
+    key: 'k',
+    models: ['m1'],
+    text: 'ក',
+    fetchImpl: f,
+    onAttempt: () => {
+      throw new Error('hỏng');
+    },
+  });
+  assert.equal(blob.size, 1);
+});
+
+test('geminiDialogueTts báo onAttempt kèm nhãn hội thoại và giọng ghép', async () => {
+  const tries = [];
+  const f = captureFetch((call, n) =>
+    n === 1 ? jsonRes(429, { error: { message: 'quota' } }) : okDialogue(b64([7]), 'audio/wav')
+  );
+  const blob = await geminiDialogueTts({
+    key: 'k',
+    models: ['m1', 'm2'],
+    speakers: DIALOGUE_SPEAKERS,
+    turns: DIALOGUE_TURNS,
+    fetchImpl: f,
+    onAttempt: (a) => tries.push(a),
+  });
+  assert.equal(blob.ttsModel, 'm2');
+  assert.deepEqual(tries, [
+    { model: 'm1', voice: 'Sulafat+Orus', ok: false, code: 'quota', dialogue: true },
+    { model: 'm2', voice: 'Sulafat+Orus', ok: true, dialogue: true },
+  ]);
+});

@@ -1,9 +1,9 @@
 {
   "name": "sala-khmer",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
-  "description": "Sala — Tiếng Khmer mỗi ngày: PWA học 210 câu tiếng Khmer theo lộ trình 35 ngày.",
+  "description": "Sala — Tiếng Khmer mỗi ngày: PWA học 390 câu tiếng Khmer theo lộ trình 65 ngày, có giọng Gemini và giọng Khmer offline miễn phí.",
   "scripts": {
     "start": "node server.mjs",
     "dev": "node server.mjs",

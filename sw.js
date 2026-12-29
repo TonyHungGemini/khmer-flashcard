@@ -1,5 +1,6 @@
-const VERSION = 'sala-v3';
+const VERSION = 'sala-v5';
 const TTS_CACHE = 'sala-tts-v2';
+const LOCAL_TTS_CACHE = 'sala-local-tts-v1';
 
 const SHELL = [
   './',
@@ -13,6 +14,8 @@ const SHELL = [
   './js/store.js',
   './js/ai.js',
   './js/tts.js',
+  './js/localtts.js',
+  './js/localtts.worker.js',
   './js/speech.js',
   './js/quiz.js',
   './js/icons.js',
@@ -37,7 +40,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== VERSION && k !== TTS_CACHE).map((k) => caches.delete(k)))
+        Promise.all(keys.filter((k) => k !== VERSION && k !== TTS_CACHE && k !== LOCAL_TTS_CACHE).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
   );
@@ -90,6 +93,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes('/__tts/')) return;
+  if (url.pathname.includes('/__local-tts/')) return;
   if (req.mode === 'navigate') {
     event.respondWith(networkFirst(req));
     return;

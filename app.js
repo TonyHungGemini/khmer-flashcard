@@ -77,6 +77,18 @@ import {
   geminiDialogueTts,
 } from './js/tts.js';
 import {
+  LOCAL_TTS_MB,
+  localTtsSupported,
+  localTtsIsReady,
+  localTtsIsCached,
+  localTtsState,
+  onLocalTtsState,
+  ensureLocalTtsLoaded,
+  localSynthWav,
+  removeLocalTts,
+  localTtsCancelPending,
+} from './js/localtts.js';
+import {
   speechSupported,
   getKhmerVoices,
   stopSpeaking,
@@ -103,6 +115,13 @@ let ttsSeq = 0;
 let ttsGeminiBroken = false;
 let ttsDialogueBroken = false;
 let ttsGeminiNoticeAt = 0;
+let ttsGeminiQuotaAt = 0;
+let ttsQuotaNoticeAt = 0;
+let localVoiceFailAt = 0;
+let localVoiceNoticeAt = 0;
+let localBoxUnsub = null;
+let ttsQuotaProbing = false;
+let ttsQuotaRefresh = null;
 const ttsMem = new Map();
 
 let explainCache = {};
@@ -219,6 +238,15 @@ function autoGrow(el) {
 
 function closeSheet() {
   explainSeq++;
+  ttsQuotaRefresh = null;
+  if (localBoxUnsub) {
+    try {
+      localBoxUnsub();
+    } catch {
+      /* ignore */
+    }
+    localBoxUnsub = null;
+  }
   const root = document.getElementById('overlay-root');
   if (root && currentScreen !== 'onboarding') root.innerHTML = '';
   document.body.style.overflow = '';
@@ -302,6 +330,210 @@ function stopVoice() {
   ttsSeq++;
   stopSpeaking();
   stopAudio();
+  try {
+    localTtsCancelPending();
+  } catch {
+    /* ignore */
+  }
+}
+
+const GEMINI_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+const LOCAL_VOICE_COOLDOWN_MS = 2 * 60 * 1000;
+
+function geminiQuotaCooling() {
+  return Date.now() - ttsGeminiQuotaAt < GEMINI_QUOTA_COOLDOWN_MS;
+}
+
+function localVoiceCooling() {
+  return Date.now() - localVoiceFailAt < LOCAL_VOICE_COOLDOWN_MS;
+}
+
+/** Giọng offline dùng được ngay không (đã nạp sẵn hoặc đã tải đủ vào máy). */
+async function localVoiceAvailable() {
+  if (!localTtsSupported() || localVoiceCooling()) return false;
+  if (localTtsIsReady()) return true;
+  const st = localTtsState().status;
+  if (st === 'downloading' || st === 'loading' || st === 'error') return false;
+  try {
+    return await localTtsIsCached();
+  } catch {
+    return false;
+  }
+}
+
+async function notifyQuotaFallback() {
+  if (Date.now() - ttsQuotaNoticeAt < 60000) return;
+  ttsQuotaNoticeAt = Date.now();
+  const hasLocal = await localVoiceAvailable();
+  if (hasLocal) toast('Giọng Gemini hết lượt hôm nay — chuyển sang giọng offline miễn phí nhé.');
+  else toast('Giọng Gemini hết lượt hôm nay — tải giọng offline miễn phí trong Cài đặt để nghe tiếp nhé.');
+}
+
+function localFailNotice(e) {
+  if (e?.message === 'Đã dừng.') return;
+  localVoiceFailAt = Date.now();
+  if (Date.now() - localVoiceNoticeAt > 60000) {
+    localVoiceNoticeAt = Date.now();
+    toast('Giọng offline đang trục trặc — tạm dùng giọng dự phòng nhé.');
+  }
+}
+
+function localPlaybackRate(rateMul = 1) {
+  const rate = Math.min(1.2, Math.max(0.6, Number(S.settings.rate) || 0.9));
+  return Math.min(1.5, Math.max(0.55, (rate * rateMul) / 0.9));
+}
+
+/* -------- Lượt đọc miễn phí của giọng Gemini (tính theo mô hình, dùng chung mọi giọng) -------- */
+
+const TTS_QUOTA_KEY = 'sala_tts_quota_v1';
+
+function loadTtsQuota() {
+  const today = todayStr();
+  try {
+    const raw = JSON.parse(localStorage.getItem(TTS_QUOTA_KEY) || 'null');
+    if (raw && raw.day === today && raw.models && typeof raw.models === 'object') {
+      return { day: today, models: raw.models };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { day: today, models: {} };
+}
+
+function saveTtsQuota(q) {
+  try {
+    localStorage.setItem(TTS_QUOTA_KEY, JSON.stringify(q));
+  } catch {
+    /* ignore */
+  }
+}
+
+function recordTtsAttempt(att) {
+  if (!att || !att.model) return;
+  const q = loadTtsQuota();
+  const cur = q.models[att.model] || { ok: 0, quotaAt: 0, badAt: 0 };
+  if (att.ok) {
+    cur.ok = (Number(cur.ok) || 0) + 1;
+    cur.quotaAt = 0;
+    cur.badAt = 0;
+  } else if (att.code === 'quota') {
+    cur.quotaAt = Date.now();
+  } else if (att.code === 'invalid' || att.code === 'model') {
+    cur.badAt = Date.now();
+  } else {
+    return;
+  }
+  q.models[att.model] = cur;
+  saveTtsQuota(q);
+  if (!ttsQuotaProbing) {
+    try {
+      ttsQuotaRefresh?.();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function ttsQuotaSummary() {
+  const q = loadTtsQuota();
+  const models = ttsModelList().map((model) => {
+    const m = q.models[model] || {};
+    return {
+      model,
+      ok: Number(m.ok) || 0,
+      quotaAt: Number(m.quotaAt) || 0,
+      badAt: Number(m.badAt) || 0,
+    };
+  });
+  return { day: q.day, models, available: models.some((m) => !m.quotaAt) };
+}
+
+function ttsQuotaHtml(quota) {
+  const hm = (ts) => {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  const rows = quota.models
+    .map((m) => {
+      const st = m.quotaAt ? `hết lượt hôm nay (từ ${hm(m.quotaAt)})` : 'còn lượt';
+      const used = m.ok ? ` · đã đọc ${m.ok} lượt` : '';
+      return `<div class="tq-row ${m.quotaAt ? 'bad' : 'ok'}"><span class="tq-dot"></span><b>${esc(m.model)}</b><span>${esc(st + used)}</span></div>`;
+    })
+    .join('');
+  const note = quota.available
+    ? 'Lượt miễn phí của Gemini tính theo mô hình và dùng chung cho cả 30 giọng — đổi giọng không thêm lượt, nhưng Sala tự thử mô hình còn lượt trước. Hết cả hai, Sala chuyển sang giọng offline.'
+    : 'Cả hai mô hình Gemini đã hết lượt miễn phí hôm nay nên 30 giọng đều tạm nghỉ (lượt có lại vào ngày mới) — Sala tự chuyển sang giọng offline.';
+  return `<div class="tts-quota">${rows}<p class="hint" style="margin:8px 0 0">${note}</p>
+    <div class="set-row"><button class="btn sm soft" type="button" id="set-tqcheck">${icon('refresh', 15)} Kiểm tra lượt còn lại</button></div>
+    <p class="hint" style="margin:6px 0 0">Kiểm tra gửi một câu chào ngắn tới từng mô hình (tốn 1 lượt ở mô hình còn lượt — câu đó được lưu lại để dùng nên không phí).</p></div>`;
+}
+
+/** Thử thật một câu chào ngắn trên từng mô hình TTS để biết còn lượt hay không. */
+async function probeTtsQuota(key) {
+  const voice = normalizeVoice(S.settings.ttsVoice || DEFAULT_TTS_VOICE);
+  const text = 'សួស្តី';
+  const results = [];
+  let anyOk = false;
+  ttsQuotaProbing = true;
+  try {
+    for (const model of ttsModelList()) {
+      try {
+        const blob = await geminiTts({ key, models: [model], voice, text, timeoutMs: 15000, onAttempt: recordTtsAttempt });
+        anyOk = true;
+        results.push({ model, ok: true });
+        try {
+          await saveTtsBlob(ttsCacheKey(text, voice, model), blob);
+        } catch {
+          /* ignore */
+        }
+      } catch (e) {
+        results.push({ model, ok: false, code: e?.code || 'error' });
+      }
+    }
+  } finally {
+    ttsQuotaProbing = false;
+  }
+  if (anyOk) {
+    ttsGeminiQuotaAt = 0;
+    ttsGeminiBroken = false;
+    ttsDialogueBroken = false;
+  }
+  return { results, anyOk };
+}
+
+/** Đọc bằng giọng offline (VITS ONNX). Trả null nếu giọng offline chưa sẵn sàng. */
+async function speakTextLocal(content, { rateMul = 1, seq, state }) {
+  if (!(await localVoiceAvailable())) return null;
+  if (seq !== ttsSeq) return false;
+  state('loading');
+  try {
+    await ensureLocalTtsLoaded();
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
+    const blob = await localSynthWav(content);
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+      state('playing');
+      const ok = await playAudioUrl(url, seq, localPlaybackRate(rateMul));
+      state('done');
+      return ok;
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+  } catch (e) {
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
+    localFailNotice(e);
+    return null;
+  }
 }
 
 function playAudioUrl(url, seq, playbackRate = 1, onTime) {
@@ -392,7 +624,7 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
     if (seq === ttsSeq) onState?.(st);
   };
 
-  if (key && !forceMachine && !ttsGeminiBroken && !offline) {
+  if (key && !forceMachine && !ttsGeminiBroken && !offline && !geminiQuotaCooling()) {
     state('loading');
     const voice = normalizeVoice(voiceOverride || S.settings.ttsVoice || DEFAULT_TTS_VOICE);
     const models = ttsModelList();
@@ -410,7 +642,7 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
         }
       }
       if (!url) {
-        const blob = await geminiTts({ key, models, voice, text: content, timeoutMs: 30000 });
+        const blob = await geminiTts({ key, models, voice, text: content, timeoutMs: 30000, onAttempt: recordTtsAttempt });
         if (seq !== ttsSeq) {
           state('done');
           return false;
@@ -439,6 +671,9 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
           ttsGeminiNoticeAt = Date.now();
           toast('Giọng Gemini chưa đọc được tiếng Khmer — Sala dùng giọng dự phòng nhé.');
         }
+      } else if (e?.code === 'quota') {
+        ttsGeminiQuotaAt = Date.now();
+        await notifyQuotaFallback();
       }
     }
   }
@@ -446,6 +681,15 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
   if (seq !== ttsSeq) {
     state('done');
     return false;
+  }
+
+  if (!forceMachine) {
+    const localOk = await speakTextLocal(content, { rateMul, seq, state });
+    if (localOk !== null) return localOk;
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
   }
   return machineSpeak(content, speed, seq, state);
 }
@@ -1361,6 +1605,35 @@ async function playPassageMachine(p, body, { rateMul = 1 } = {}) {
   }
 }
 
+async function playPassageLocal(p, body, { rateMul = 1, seq } = {}) {
+  const pbRate = localPlaybackRate(rateMul);
+  for (let i = 0; i < p.lines.length; i++) {
+    if (ttsSeq !== seq || !body.isConnected) return;
+    const row = body.querySelector(`.ps-line[data-line="${i}"]`);
+    body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
+    if (row) {
+      row.classList.add('playing');
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    let blob;
+    try {
+      blob = await localSynthWav(speakLineText(p.lines[i]));
+    } catch (e) {
+      if (ttsSeq !== seq) return;
+      localFailNotice(e);
+      return;
+    }
+    if (ttsSeq !== seq || !body.isConnected) return;
+    const url = URL.createObjectURL(blob);
+    try {
+      const ok = await playAudioUrl(url, seq, pbRate);
+      if (!ok || ttsSeq !== seq || !body.isConnected) return;
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+  }
+}
+
 async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   const p = getPassage(sess.passageId);
   const body = document.getElementById('sess-body');
@@ -1390,7 +1663,7 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   const seq = ttsSeq;
   const key = String(S.settings.aiKey || '').trim();
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  let useMachine = Boolean(!key || offline || ttsGeminiBroken);
+  let useMachine = Boolean(!key || offline || ttsGeminiBroken || geminiQuotaCooling());
 
   if (!useMachine && !ttsDialogueBroken) {
     const voices = passageSpeakerVoice(S.settings.ttsVoice || DEFAULT_TTS_VOICE);
@@ -1420,6 +1693,7 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
           ],
           turns,
           timeoutMs: 60000,
+          onAttempt: recordTtsAttempt,
         });
         if (seq !== ttsSeq || !body.isConnected) {
           clearPlaying();
@@ -1459,7 +1733,11 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
         return;
       }
       if (e?.code === 'invalid' || e?.code === 'model') ttsDialogueBroken = true;
-      else if (e?.code === 'quota' || e?.code === 'network') useMachine = true;
+      else if (e?.code === 'quota') {
+        ttsGeminiQuotaAt = Date.now();
+        useMachine = true;
+        await notifyQuotaFallback();
+      } else if (e?.code === 'network') useMachine = true;
     }
   }
 
@@ -1468,8 +1746,17 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
     return;
   }
   setBusy(false);
-  if (useMachine) await playPassageMachine(p, body, { rateMul });
-  else await playPassageLines(p, body, { rateMul });
+  if (useMachine) {
+    const localOk = await localVoiceAvailable();
+    if (localOk && seq === ttsSeq && body.isConnected) {
+      await playPassageLocal(p, body, { rateMul, seq });
+      clearPlaying();
+      return;
+    }
+    await playPassageMachine(p, body, { rateMul });
+  } else {
+    await playPassageLines(p, body, { rateMul });
+  }
   clearPlaying();
 }
 
@@ -2792,14 +3079,155 @@ function renderJourney() {
 
 /* ================================== Settings ================================== */
 
+const LOCAL_VOICE_SAMPLE = 'សួស្តី! ខ្ញុំឈ្មោះសុខា។';
+
+function setupLocalVoiceBox(root) {
+  const box = root.querySelector('#set-localtts');
+  if (!box) return;
+  let knownCached = localTtsIsReady() || localTtsState().status === 'ready';
+  let armed = false;
+  let armTimer = null;
+  let previewBusy = false;
+  let previewPlaying = false;
+
+  const startDownload = async () => {
+    try {
+      await ensureLocalTtsLoaded();
+      knownCached = true;
+      render();
+      toast(`Đã tải xong giọng offline (${LOCAL_TTS_MB} MB) — dùng được cả khi không có mạng nhé.`);
+    } catch {
+      render();
+      toast('Chưa tải được giọng offline. Kiểm tra mạng rồi thử lại nhé.');
+    }
+  };
+
+  const togglePreview = async () => {
+    if (previewPlaying) {
+      stopVoice();
+      return;
+    }
+    if (previewBusy) return;
+    previewBusy = true;
+    render();
+    try {
+      stopVoice();
+      const seq = ttsSeq;
+      const blob = await localSynthWav(LOCAL_VOICE_SAMPLE);
+      if (seq !== ttsSeq) return;
+      const url = URL.createObjectURL(blob);
+      previewPlaying = true;
+      previewBusy = false;
+      render();
+      try {
+        await playAudioUrl(url, seq, localPlaybackRate(1));
+      } finally {
+        previewPlaying = false;
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+    } catch (e) {
+      if (e?.message !== 'Đã dừng.') toast(e?.message || 'Chưa nghe thử được giọng offline.');
+    } finally {
+      previewBusy = false;
+      previewPlaying = false;
+      render();
+    }
+  };
+
+  function render() {
+    if (!box.isConnected) return;
+    if (!localTtsSupported()) {
+      box.innerHTML = `<p class="hint" style="margin:0">Trình duyệt này không chạy được giọng offline.</p>`;
+      return;
+    }
+    const st = localTtsState();
+    if (st.status === 'downloading' || st.status === 'loading') {
+      const loading = st.status === 'loading';
+      const pct = loading ? 100 : Math.round((st.progress || 0) * 100);
+      const got = Math.min(LOCAL_TTS_MB, Math.round((st.received || 0) / (1024 * 1024)));
+      const text = loading
+        ? 'Đang nạp giọng offline vào trình duyệt…'
+        : `Đang tải giọng offline… ${pct}% (${got}/${LOCAL_TTS_MB} MB)`;
+      box.innerHTML = `<div class="bar ok"><i style="width:${pct}%"></i></div>
+        <p class="hint" style="margin:6px 0 0">${esc(text)} — cứ để yên tab này nhé, tải xong Sala báo ngay.</p>`;
+      return;
+    }
+    if (st.status === 'error') {
+      box.innerHTML = `<p class="hint" style="margin:0 0 8px">Chưa tải được giọng offline: ${esc(st.error || 'kiểm tra mạng rồi thử lại')}</p>
+        <div class="set-row"><button class="btn sm soft" type="button" data-local-retry>${icon('refresh', 15)} Thử lại</button></div>`;
+      box.querySelector('[data-local-retry]')?.addEventListener('click', startDownload);
+      return;
+    }
+    if (!knownCached) {
+      box.innerHTML = `<div class="set-row"><button class="btn sm soft" type="button" data-local-get>${icon('download', 15)} Tải giọng offline (~${LOCAL_TTS_MB} MB)</button></div>
+        <p class="hint" style="margin:6px 0 0">Giọng nữ Khmer đọc tự nhiên, <b>miễn phí và không giới hạn lượt</b> — Sala tự chuyển sang dùng khi giọng Gemini hết lượt hoặc chưa có khoá. Tải một lần, sau đó đọc được cả khi không có mạng; không cần khoá Gemini.</p>`;
+      box.querySelector('[data-local-get]')?.addEventListener('click', startDownload);
+      return;
+    }
+    const pLabel = previewPlaying
+      ? `${icon('volume', 15)} Dừng đọc`
+      : previewBusy
+        ? `${icon('refresh', 15)} Đang tạo giọng…`
+        : `${icon('volume', 15)} Nghe thử`;
+    box.innerHTML = `<div class="set-row">
+        <button class="btn sm soft" type="button" data-local-preview ${previewBusy ? 'disabled' : ''}>${pLabel}</button>
+        <button class="btn sm ghost" type="button" data-local-remove>${icon('trash', 15)} Xoá giọng offline</button>
+      </div>
+      <p class="hint" style="margin:6px 0 0">Đã sẵn sàng — tự dùng khi giọng Gemini hết lượt hoặc chưa có khoá, kể cả khi không có mạng. Một giọng nữ duy nhất; đoạn hội thoại đọc nhại offline dùng chung giọng này.</p>`;
+    const pbtn = box.querySelector('[data-local-preview]');
+    if (previewBusy) pbtn?.querySelector('svg')?.classList.add('spin');
+    pbtn?.addEventListener('click', () => togglePreview());
+    box.querySelector('[data-local-remove]')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      if (!armed) {
+        armed = true;
+        btn.innerHTML = `${icon('trash', 15)} Chắc chắn xoá? Bấm lần nữa`;
+        clearTimeout(armTimer);
+        armTimer = setTimeout(() => {
+          armed = false;
+          if (btn.isConnected) btn.innerHTML = `${icon('trash', 15)} Xoá giọng offline`;
+        }, 4000);
+        return;
+      }
+      clearTimeout(armTimer);
+      armed = false;
+      knownCached = false;
+      stopVoice();
+      await removeLocalTts();
+      render();
+      toast('Đã xoá giọng offline khỏi máy.');
+    });
+  }
+
+  render();
+  const unsub = onLocalTtsState(() => render());
+  localBoxUnsub = () => {
+    unsub();
+    clearTimeout(armTimer);
+  };
+  localTtsIsCached()
+    .then((c) => {
+      if (c && !knownCached) {
+        knownCached = true;
+        render();
+      }
+    })
+    .catch(() => {});
+}
+
+function ttsVoiceOptionLabel(id, quota) {
+  return `${voiceLabel(id)} · ${quota.available ? 'còn lượt' : 'hết lượt hôm nay'}`;
+}
+
 function openSettings(section = '') {
   stopVoice();
   const ai = hasAI();
+  const quota = ttsQuotaSummary();
   const khmerVoices = getKhmerVoices();
   const voice = normalizeVoice(S.settings.ttsVoice || DEFAULT_TTS_VOICE);
   const voicesHtml = VOICE_GROUPS.map((g) => {
     const opts = voicesByGender(g.id)
-      .map((v) => `<option value="${v.id}" ${v.id === voice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
+      .map((v) => `<option value="${v.id}" ${v.id === voice ? 'selected' : ''}>${esc(ai ? ttsVoiceOptionLabel(v.id, quota) : voiceLabel(v.id))}</option>`)
       .join('');
     return `<optgroup label="${esc(g.label)}">${opts}</optgroup>`;
   }).join('');
@@ -2841,9 +3269,10 @@ function openSettings(section = '') {
             <select class="input" id="set-ttsvoice" ${ai ? '' : 'disabled'}>${voicesHtml}</select>
             <p class="hint">${
               ai
-                ? 'Dùng cho nút nghe và các câu trong bài học. Đoạn hội thoại đọc nhại tự dùng thêm một giọng khác cho vai còn lại để nghe rõ hai người.'
-                : 'Cần khoá Gemini để dùng giọng người thật. Chưa có khoá, Sala dùng giọng Khmer trong máy hoặc giọng Google Dịch.'
+                ? 'Dùng cho nút nghe và các câu trong bài học. Đoạn hội thoại đọc nhại tự dùng thêm một giọng khác cho vai còn lại để nghe rõ hai người. Hết lượt trong ngày, Sala tự chuyển sang giọng offline nếu bạn đã tải.'
+                : 'Cần khoá Gemini để dùng giọng người thật. Chưa có khoá, Sala dùng giọng offline (nếu đã tải), giọng Khmer trong máy hoặc giọng Google Dịch.'
             }</p>
+            <div id="set-ttsquota">${ai ? ttsQuotaHtml(quota) : ''}</div>
           </div>
         </div>
       </div>
@@ -2874,7 +3303,11 @@ function openSettings(section = '') {
           <div class="field">
             <label for="set-voiceURI">Giọng Khmer trong máy (dự phòng)</label>
             ${sysVoiceHtml}
-            <p class="hint">Chỉ dùng khi chưa có khoá Gemini hoặc giọng Gemini hết lượt.</p>
+            <p class="hint">Dùng khi chưa có khoá Gemini, giọng Gemini hết lượt và chưa tải giọng offline.</p>
+          </div>
+          <div class="field">
+            <label>Giọng Khmer offline (miễn phí, không giới hạn)</label>
+            <div id="set-localtts"></div>
           </div>
         </div>
       </div>
@@ -2900,10 +3333,11 @@ function openSettings(section = '') {
         <div class="set-card about-card">
           <div class="about-brand">
             <span class="brand-logo">${icon('angkor', 24)}</span>
-            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.2 · Tony Studio</em></div>
+            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.3 · Tony Studio</em></div>
           </div>
           <p>Dựa trên bộ 210 câu thực dụng của <b>Khmer Bồi</b> (Tony Studio), nâng cấp thành lộ trình 65 ngày với 390 câu: chào hỏi, làm vườn, lương, đi chợ — thêm kinh doanh &amp; cuộc sống, lật thẻ, nghe &amp; chọn nghĩa, nhại theo, gặp lại theo nhịp 1–3–7–14 ngày, 12 đoạn đọc nhại dài, Sổ tay cá nhân và gia sư Sokha.</p>
           <p>Chủ đề mở rộng biên soạn theo khung các nguồn dạy tiếng Khmer uy tín: Basic Khmer (MSU), FSI Cambodian Basic Course, Peace Corps Khmer và Preply.</p>
+          <p>Giọng offline: mô hình <b>sengtha/khmer-tts-female-v2</b> (CC BY-SA 4.0), chạy trong trình duyệt bằng onnxruntime-web (MIT); cách xử lý chữ Khmer tham khảo ứng dụng iAny (Apache-2.0).</p>
           <p>Góp ý &amp; báo lỗi: <b>studio.geminix2@gmail.com</b></p>
         </div>
       </div>
@@ -2933,6 +3367,9 @@ function openSettings(section = '') {
     const k = keyInput.value.trim();
     if (k === S.settings.aiKey) return;
     S.settings.aiKey = k;
+    ttsGeminiQuotaAt = 0;
+    ttsGeminiBroken = false;
+    ttsDialogueBroken = false;
     persist();
     if (k) setKeyState('', 'Đã lưu khoá — bấm “Kiểm tra & dùng” để thử nhé.');
     else setKeyState('', 'Chưa có khoá — vẫn học đủ 390 câu với giọng dự phòng.');
@@ -2959,9 +3396,13 @@ function openSettings(section = '') {
       await testKey({ key, model });
       S.settings.aiKey = key;
       S.settings.aiModel = model;
+      ttsGeminiQuotaAt = 0;
+      ttsGeminiBroken = false;
+      ttsDialogueBroken = false;
       persist();
       setKeyState('ok', 'Khoá hoạt động tốt — Sokha sẵn sàng trò chuyện!');
       if (ttsSel) ttsSel.disabled = false;
+      refreshTtsQuota();
       updateHeader();
       rerenderBehind();
       toast('Đã bật gia sư Sokha.');
@@ -2978,6 +3419,54 @@ function openSettings(section = '') {
     S.settings.ttsVoiceRev = TTS_VOICE_REV;
     persist();
   });
+
+  const quotaBox = root.querySelector('#set-ttsquota');
+  let tqBusy = false;
+  const refreshTtsQuota = () => {
+    const q = ttsQuotaSummary();
+    if (ttsSel) {
+      ttsSel.querySelectorAll('option').forEach((o) => {
+        o.textContent = ttsVoiceOptionLabel(o.value, q);
+      });
+    }
+    if (quotaBox && String(S.settings.aiKey || '').trim()) quotaBox.innerHTML = ttsQuotaHtml(q);
+    bindTqCheck();
+  };
+  ttsQuotaRefresh = refreshTtsQuota;
+  const bindTqCheck = () => {
+    const btn = root.querySelector('#set-tqcheck');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      const key = String(S.settings.aiKey || '').trim();
+      if (!key || tqBusy) return;
+      tqBusy = true;
+      const old = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `${icon('refresh', 15)} Đang kiểm tra…`;
+      btn.querySelector('svg')?.classList.add('spin');
+      try {
+        const res = await probeTtsQuota(key);
+        if (!root.isConnected) return;
+        refreshTtsQuota();
+        if (res.anyOk) {
+          const okList = res.results.filter((r) => r.ok).map((r) => r.model);
+          const badList = res.results.filter((r) => !r.ok && r.code === 'quota').map((r) => r.model);
+          toast(`Còn lượt: ${okList.join(', ')}${badList.length ? ` — hết lượt: ${badList.join(', ')}` : ''}`);
+        } else if (res.results.some((r) => r.code === 'quota')) {
+          toast('Cả hai mô hình Gemini đều hết lượt hôm nay — Sala dùng giọng offline nhé.');
+        } else {
+          toast('Chưa kiểm tra được lượt — kiểm tra mạng rồi thử lại nhé.');
+        }
+      } finally {
+        tqBusy = false;
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.innerHTML = old;
+        }
+      }
+    });
+  };
+  bindTqCheck();
 
   const nameInput = root.querySelector('#set-name');
   nameInput?.addEventListener('input', () => {
@@ -3013,6 +3502,8 @@ function openSettings(section = '') {
     S.settings.voiceURI = e.target.value;
     persist();
   });
+
+  setupLocalVoiceBox(root);
 
   root.querySelector('#set-export')?.addEventListener('click', () => {
     const data = exportBackup(S);
@@ -3534,6 +4025,11 @@ function init() {
     } catch {
       /* ignore */
     }
+  }
+  const quotaNow = ttsQuotaSummary();
+  if (!quotaNow.available) {
+    const latest = Math.max(...quotaNow.models.map((m) => m.quotaAt));
+    if (Date.now() - latest < GEMINI_QUOTA_COOLDOWN_MS) ttsGeminiQuotaAt = latest;
   }
   bindGlobal();
   if (!S.profile.onboarded) startOnboarding();

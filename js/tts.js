@@ -229,6 +229,7 @@ export async function geminiTts({
   timeoutMs = 30000,
   signal,
   fetchImpl = fetch,
+  onAttempt,
 }) {
   const content = String(text || '').trim();
   if (!content) throw new AIError('empty', 'Chưa có nội dung để đọc.');
@@ -244,8 +245,18 @@ export async function geminiTts({
       const blob = await ttsOnce({ key, model, voice, text: content, timeoutMs, signal, fetchImpl });
       blob.ttsModel = model;
       blob.ttsVoice = voice;
+      try {
+        onAttempt?.({ model, voice, ok: true });
+      } catch {
+        /* ignore */
+      }
       return blob;
     } catch (e) {
+      try {
+        onAttempt?.({ model, voice, ok: false, code: e?.code || 'error' });
+      } catch {
+        /* ignore */
+      }
       if (e?.code === 'aborted' || e?.code === 'nokey' || e?.code === 'network') throw e;
       last = e;
     }
@@ -265,6 +276,7 @@ export async function geminiDialogueTts({
   timeoutMs = 60000,
   signal,
   fetchImpl = fetch,
+  onAttempt,
 }) {
   const listTurns = (Array.isArray(turns) ? turns : [])
     .map((t) => ({ speaker: String(t?.speaker || '').trim(), text: String(t?.text || '').trim() }))
@@ -286,29 +298,39 @@ export async function geminiDialogueTts({
   const list = (Array.isArray(models) ? models : [DEFAULT_TTS_MODEL]).map((m) => String(m).trim()).filter(Boolean);
   if (!list.length) list.push(DEFAULT_TTS_MODEL);
 
+  const singleVoice = used.size === 1 ? spk.find((s) => s.speaker === [...used][0])?.voice || DEFAULT_TTS_VOICE : '';
+  const tag = singleVoice || spk.map((x) => x.voice).join('+');
   let last = null;
   for (const model of list) {
     try {
       let blob;
-      if (used.size === 1) {
-        const only = [...used][0];
-        const voice = spk.find((s) => s.speaker === only)?.voice || DEFAULT_TTS_VOICE;
+      if (singleVoice) {
         blob = await ttsOnce({
           key,
           model,
-          voice,
+          voice: singleVoice,
           text: listTurns.map((t) => t.text).join(' '),
           timeoutMs,
           signal,
           fetchImpl,
         });
-        blob.ttsVoice = voice;
       } else {
         blob = await dialogueOnce({ key, model, speakers: spk, turns: listTurns, timeoutMs, signal, fetchImpl });
       }
       blob.ttsModel = model;
+      blob.ttsVoice = singleVoice || tag;
+      try {
+        onAttempt?.({ model, voice: blob.ttsVoice, ok: true, dialogue: true });
+      } catch {
+        /* ignore */
+      }
       return blob;
     } catch (e) {
+      try {
+        onAttempt?.({ model, voice: tag, ok: false, code: e?.code || 'error', dialogue: true });
+      } catch {
+        /* ignore */
+      }
       if (e?.code === 'aborted' || e?.code === 'nokey' || e?.code === 'network') throw e;
       last = e;
     }

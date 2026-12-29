@@ -2537,6 +2537,61 @@ select.input {
   color: var(--rose);
 }
 
+.tts-quota {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-2);
+}
+
+.tq-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.tq-row + .tq-row {
+  margin-top: 4px;
+}
+
+.tq-row b {
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.tq-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.tq-row.ok .tq-dot {
+  background: var(--ok);
+}
+
+.tq-row.bad .tq-dot {
+  background: var(--rose);
+}
+
+.tq-row.bad {
+  color: var(--rose);
+}
+
+.tts-quota .set-row {
+  margin-top: 8px;
+}
+
+.tts-quota .set-row .btn {
+  flex: none;
+}
+
 .set-row {
   display: flex;
   flex-wrap: wrap;

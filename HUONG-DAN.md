@@ -30,7 +30,7 @@ PWA học 390 câu tiếng Khmer thực dụng (65 ngày × 6 câu/ngày) với 
    - **Tình huống AI**: tạo hội thoại thực dụng 5–6 lượt cho 6 tình huống (chào hỏi, nhận việc, hỏi lương, xin nghỉ ốm, đi chợ, chỉ đường); lưu cả tình huống vào Sổ tay.
    - **Hỏi Sokha về câu này**: giải thích từng phần, khi nào dùng, câu tương tự, mẹo nhớ (hiện khi bấm trong thẻ bài học).
 6. **Hành trình** — vườn sen lớn dần theo chuỗi ngày học, thống kê 14 ngày qua, tiến độ theo chủ đề, lời nhắn mỗi ngày.
-7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (30 giọng nam/nữ, mặc định **Sulafat**), tốc độ đọc, giọng hệ thống, tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
+7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (30 giọng nam/nữ, mặc định **Sulafat**), tốc độ đọc, giọng hệ thống, **giọng Khmer offline miễn phí** (tải một lần), tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
 
 ## Giọng đọc tiếng Khmer
 
@@ -40,8 +40,16 @@ Thứ tự ưu tiên khi bấm loa:
    - Trong 12 đoạn đọc nhại, cả đoạn được đọc trong **một lượt hai giọng** (giọng bạn chọn cho vai chính + một giọng khác cho vai còn lại, ví dụ Sulafat & Orus) nên hai nhân vật tách nhau rõ và giọng không bị đổi giữa các câu.
    - Bấm từng dòng hoặc nghe chậm: âm thanh đã lưu được phát lại; dòng mới dùng đúng giọng của nhân vật nói dòng đó.
    - Âm thanh lưu vào Cache Storage (khoá theo mô hình + giọng + nội dung) để nghe lại không tốn lượt và không trộn giọng cũ.
-2. **Giọng Khmer của máy** (Web Speech `km-KH`) nếu thiết bị có cài.
-3. **Giọng Google Dịch** (cần mạng) khi không có hai cách trên.
+   - **Xem giọng nào còn lượt**: danh sách giọng ghi rõ `· còn lượt` hoặc `· hết lượt hôm nay`. Lượt miễn phí của Gemini tính **theo mô hình** (2 mô hình: `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`) và dùng chung cho cả 30 giọng — đổi giọng không thêm lượt, nhưng Sala tự thử mô hình còn lượt trước. Ngay dưới ô chọn giọng có bảng trạng thái từng mô hình và nút **Kiểm tra lượt còn lại** (gửi một câu chào ngắn tới từng mô hình; câu đó được lưu cache nên không phí). Trạng thái lưu trong `localStorage` (`sala_tts_quota_v1`) theo ngày, tự đặt lại sang ngày mới.
+2. **Giọng Khmer offline** (miễn phí, không giới hạn lượt) — bật trong **Cài đặt → Nghe & phát âm → Tải giọng offline (~124 MB)**.
+   - Mô hình VITS `sengtha/khmer-tts-female-v2` (CC BY-SA 4.0) chạy ngay trong trình duyệt bằng onnxruntime-web (WebAssembly, 1 luồng) trong Web Worker; phần xử lý chữ Khmer, đọc số và chia câu tham khảo ứng dụng iAny (Apache-2.0).
+   - Tải một lần, lưu trong Cache Storage (`sala-local-tts-v1`); sau đó đọc được **cả khi không có mạng** và **không cần khoá Gemini**.
+   - Khi giọng Gemini hết lượt trong ngày (hoặc chưa có khoá), Sala tự chuyển sang giọng offline trong khoảng 10 phút trước khi thử lại Gemini; câu đã đọc lưu lại thành WAV nên nghe lại không phải tổng hợp lại.
+   - Chỉ có một giọng nữ: các đoạn đọc nhại offline dùng chung một giọng; chất lượng thấp hơn Gemini (đọc rõ, hơi máy) nhưng đủ nghe để học và nhại.
+3. **Giọng Khmer của máy** (Web Speech `km-KH`) nếu thiết bị có cài.
+4. **Giọng Google Dịch** (cần mạng) khi không có ba cách trên.
+
+Nguồn mở dùng cho giọng offline: mô hình `https://huggingface.co/sengtha/khmer-tts-female-v2`, cách chạy tham khảo `https://github.com/sengtha/iAny`, runtime `onnxruntime-web` (`https://github.com/microsoft/onnxruntime`).
 
 ## Dữ liệu & đồng bộ từ bản cũ
 
@@ -54,7 +62,7 @@ Thứ tự ưu tiên khi bấm loa:
 
 - Điện thoại: mở trang → trình đơn trình duyệt → **Thêm vào màn hình chính**.
 - Máy tính (Chrome/Edge): biểu tượng cài đặt trên thanh địa chỉ, hoặc **Cài đặt → Cài Sala vào máy này**.
-- Service worker (`sw.js`) lưu các tệp giao diện để mở nhanh / xem được khi mạng yếu; phần gọi AI và giọng Gemini cần mạng.
+- Service worker (`sw.js`) lưu các tệp giao diện để mở nhanh / xem được khi mạng yếu; phần gọi AI và giọng Gemini cần mạng. Riêng giọng offline đã tải thì dùng được khi không có mạng.
 
 ## Chạy thử & kiểm thử
 
@@ -65,7 +73,7 @@ Yêu cầu: Node.js 22+ (không cần cài thêm gói nào).
 npm start
 # hoặc đổi cổng: PORT=8080 npm start
 
-# Chạy 86 bài kiểm thử đơn vị
+# Chạy 98 bài kiểm thử đơn vị
 npm test
 ```
 
@@ -88,6 +96,8 @@ js/text.js            Tìm kiếm không dấu, so khớp phát âm, ngày thán
 js/store.js           Lưu trữ, chuyển dữ liệu cũ, SRS, thống kê, sao lưu
 js/ai.js              Gọi Gemini: trò chuyện, tình huống, giải thích câu
 js/tts.js             Gemini TTS → WAV (đơn giọng & hội thoại 2 giọng)
+js/localtts.js        Giọng Khmer offline: tải/nạp model ONNX, chữ Khmer → token, ghép WAV
+js/localtts.worker.js Worker chạy VITS ONNX bằng onnxruntime-web (wasm)
 js/speech.js          Web Speech + giọng Google Dịch dự phòng, nhận giọng nói
 js/quiz.js            Tạo câu hỏi nghe & chọn, chọn câu nhại, chọn câu ôn
 js/icons.js           Bộ biểu tượng SVG nét mảnh
@@ -95,7 +105,7 @@ sw.js                 Service worker
 manifest.webmanifest  Khai báo PWA
 server.mjs            Máy chủ tĩnh để chạy thử
 icons/                Biểu tượng SVG + PNG 192/512 + apple-touch-icon
-tests/                86 bài kiểm thử (node --test)
+tests/                98 bài kiểm thử (node --test)
 ```
 
 ## Nguồn tham khảo
