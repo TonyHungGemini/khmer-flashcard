@@ -55,6 +55,7 @@ export function defaultState() {
       ttsVoice: DEFAULT_TTS_VOICE,
       ttsVoiceRev: TTS_VOICE_REV,
       ttsModel: DEFAULT_TTS_MODEL,
+      passageOffline: true,
     },
     progress: {
       doneDates: [],

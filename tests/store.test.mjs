@@ -79,6 +79,7 @@ test('defaultState có cấu trúc mặc định đúng', () => {
   assert.equal(s.settings.rate, 0.9);
   assert.equal(s.settings.ttsVoice, 'Sulafat');
   assert.equal(s.settings.ttsVoiceRev, 2);
+  assert.equal(s.settings.passageOffline, true);
   assert.equal(s.session, null);
   assert.equal(s.legacyMigrated, false);
   assert.deepEqual(s.cards, {});
@@ -126,6 +127,8 @@ test('mergeState kẹp giá trị lạ và lọc dữ liệu hỏng', () => {
   assert.equal(merged.profile.goalMin, 10);
   assert.equal(merged.settings.rate, 1.2);
   assert.equal(merged.settings.aiModel, 'x');
+  assert.equal(merged.settings.passageOffline, true);
+  assert.equal(mergeState(base, { settings: { passageOffline: false } }).settings.passageOffline, false);
   assert.deepEqual(merged.progress.doneDates, ['2026-12-28', '2026-12-29']);
   assert.equal(merged.progress.totalMinutes, 0);
   assert.equal(merged.progress.sessions, 0);

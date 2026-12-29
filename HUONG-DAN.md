@@ -44,7 +44,9 @@ Thứ tự ưu tiên khi bấm loa:
 2. **Giọng Khmer offline** (miễn phí, không giới hạn lượt) — bật trong **Cài đặt → Nghe & phát âm → Tải giọng offline (~124 MB)**.
    - Mô hình VITS `sengtha/khmer-tts-female-v2` (CC BY-SA 4.0) chạy ngay trong trình duyệt bằng onnxruntime-web (WebAssembly, 1 luồng) trong Web Worker; phần xử lý chữ Khmer, đọc số và chia câu tham khảo ứng dụng iAny (Apache-2.0).
    - Tải một lần, lưu trong Cache Storage (`sala-local-tts-v1`); sau đó đọc được **cả khi không có mạng** và **không cần khoá Gemini**.
+   - **Dùng cho Đọc nhại**: khi đã tải giọng offline, mục Đọc nhại (Nghe cả đoạn, Nghe chậm, chạm từng dòng, Nhại theo) **ưu tiên giọng offline** để không tốn lượt Gemini — đổi được bằng nút **“Đang bật: Đọc nhại dùng giọng offline”** trong Cài đặt (mặc định bật).
    - Khi giọng Gemini hết lượt trong ngày (hoặc chưa có khoá), Sala tự chuyển sang giọng offline trong khoảng 10 phút trước khi thử lại Gemini; câu đã đọc lưu lại thành WAV nên nghe lại không phải tổng hợp lại.
+   - Vì sao khoá Gemini hết lượt nhanh: lượt miễn phí TTS chỉ ~10 lượt/ngày/mô hình (2 mô hình ≈ 20 lượt), và **mỗi lần bấm nghe một câu/dòng là 1 lượt**; “Nghe cả đoạn” bằng hội thoại Gemini tốn 1 lượt, nhưng bấm từng dòng hoặc nghe lại trong bước Nhại theo tốn thêm 1 lượt mỗi dòng (một đoạn 9–13 dòng có thể hết sạch lượt trong ngày). Với giọng offline bật cho Đọc nhại, các thao tác đó không tốn lượt nữa.
    - Chỉ có một giọng nữ: các đoạn đọc nhại offline dùng chung một giọng; chất lượng thấp hơn Gemini (đọc rõ, hơi máy) nhưng đủ nghe để học và nhại.
 3. **Giọng Khmer của máy** (Web Speech `km-KH`) nếu thiết bị có cài.
 4. **Giọng Google Dịch** (cần mạng) khi không có ba cách trên.

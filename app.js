@@ -610,7 +610,7 @@ function ttsModelList() {
   return [...new Set([S.settings.ttsModel || TTS_MODELS[0], ...TTS_MODELS])].filter(Boolean);
 }
 
-async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = '', forceMachine = false } = {}) {
+async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = '', forceMachine = false, preferLocal = false } = {}) {
   const content = String(text || '').trim();
   if (!content) return false;
   const seq = ++ttsSeq;
@@ -623,6 +623,15 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
   const state = (st) => {
     if (seq === ttsSeq) onState?.(st);
   };
+
+  if (preferLocal && !forceMachine) {
+    const localOk = await speakTextLocal(content, { rateMul, seq, state });
+    if (localOk !== null) return localOk;
+    if (seq !== ttsSeq) {
+      state('done');
+      return false;
+    }
+  }
 
   if (key && !forceMachine && !ttsGeminiBroken && !offline && !geminiQuotaCooling()) {
     state('loading');
@@ -694,7 +703,7 @@ async function speakText(text, { rateMul = 1, onState, voice: voiceOverride = ''
   return machineSpeak(content, speed, seq, state);
 }
 
-async function speakWithBtn(text, btn, { rateMul = 1, voice = '' } = {}) {
+async function speakWithBtn(text, btn, { rateMul = 1, voice = '', preferLocal = false } = {}) {
   if (!text) return;
   if (btn && btn.classList.contains('playing')) {
     stopVoice();
@@ -707,6 +716,7 @@ async function speakWithBtn(text, btn, { rateMul = 1, voice = '' } = {}) {
     await speakText(text, {
       rateMul,
       voice,
+      preferLocal,
       onState: (st) => {
         if (st === 'done' && btn) btn.classList.remove('playing');
       },
@@ -728,7 +738,8 @@ function handleSayClick(btn) {
   }
   if (!text) return;
   const rateMul = Number(btn.dataset.rate) > 0 ? Number(btn.dataset.rate) : 1;
-  speakWithBtn(text, btn, { rateMul, voice: btn.dataset.voice || '' });
+  const preferLocal = btn.dataset.passage === '1' && S.settings.passageOffline !== false;
+  speakWithBtn(text, btn, { rateMul, voice: btn.dataset.voice || '', preferLocal });
 }
 
 /* ============================== Router & header ============================== */
@@ -1605,10 +1616,12 @@ async function playPassageMachine(p, body, { rateMul = 1 } = {}) {
   }
 }
 
-async function playPassageLocal(p, body, { rateMul = 1, seq } = {}) {
+async function playPassageLocal(p, body, { rateMul = 1, seq, onFirstPlay } = {}) {
   const pbRate = localPlaybackRate(rateMul);
+  let playedAny = false;
+  let started = false;
   for (let i = 0; i < p.lines.length; i++) {
-    if (ttsSeq !== seq || !body.isConnected) return;
+    if (ttsSeq !== seq || !body.isConnected) return playedAny;
     const row = body.querySelector(`.ps-line[data-line="${i}"]`);
     body.querySelectorAll('.ps-line.playing').forEach((el) => el.classList.remove('playing'));
     if (row) {
@@ -1619,19 +1632,25 @@ async function playPassageLocal(p, body, { rateMul = 1, seq } = {}) {
     try {
       blob = await localSynthWav(speakLineText(p.lines[i]));
     } catch (e) {
-      if (ttsSeq !== seq) return;
+      if (ttsSeq !== seq) return playedAny;
       localFailNotice(e);
-      return;
+      return playedAny;
     }
-    if (ttsSeq !== seq || !body.isConnected) return;
+    if (ttsSeq !== seq || !body.isConnected) return playedAny;
     const url = URL.createObjectURL(blob);
     try {
+      if (!started) {
+        started = true;
+        onFirstPlay?.();
+      }
       const ok = await playAudioUrl(url, seq, pbRate);
-      if (!ok || ttsSeq !== seq || !body.isConnected) return;
+      if (ok) playedAny = true;
+      if (!ok || ttsSeq !== seq || !body.isConnected) return playedAny;
     } finally {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
   }
+  return playedAny;
 }
 
 async function playPassage(sess, btn, { rateMul = 1 } = {}) {
@@ -1664,6 +1683,17 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   const key = String(S.settings.aiKey || '').trim();
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   let useMachine = Boolean(!key || offline || ttsGeminiBroken || geminiQuotaCooling());
+
+  if (S.settings.passageOffline !== false) {
+    const localOk = await localVoiceAvailable();
+    if (seq === ttsSeq && body.isConnected && localOk) {
+      const played = await playPassageLocal(p, body, { rateMul, seq, onFirstPlay: () => setBusy(false) });
+      clearPlaying();
+      if (played) return;
+      if (seq !== ttsSeq || !body.isConnected) return;
+      setBusy(false);
+    }
+  }
 
   if (!useMachine && !ttsDialogueBroken) {
     const voices = passageSpeakerVoice(S.settings.ttsVoice || DEFAULT_TTS_VOICE);
@@ -1749,9 +1779,9 @@ async function playPassage(sess, btn, { rateMul = 1 } = {}) {
   if (useMachine) {
     const localOk = await localVoiceAvailable();
     if (localOk && seq === ttsSeq && body.isConnected) {
-      await playPassageLocal(p, body, { rateMul, seq });
+      const played = await playPassageLocal(p, body, { rateMul, seq });
       clearPlaying();
-      return;
+      if (played || seq !== ttsSeq || !body.isConnected) return;
     }
     await playPassageMachine(p, body, { rateMul });
   } else {
@@ -1771,7 +1801,7 @@ function renderReadStep(body, sess) {
     ? `<button class="blind-cover" type="button" id="blind-cover">${icon('eyeOff', 26)}<span>Đang nghe không nhìn chữ</span><small>Chạm để hiện chữ</small></button>`
     : `<div class="ps-lines">${p.lines
         .map(
-          (l, i) => `<button class="ps-line w${l.who ? 1 : 0}" type="button" data-line="${i}" data-say="${esc(speakLineText(l))}" data-voice="${esc(passageVoice(l))}" aria-label="Nghe dòng ${i + 1}">
+          (l, i) => `<button class="ps-line w${l.who ? 1 : 0}" type="button" data-line="${i}" data-passage="1" data-say="${esc(speakLineText(l))}" data-voice="${esc(passageVoice(l))}" aria-label="Nghe dòng ${i + 1}">
             <span class="ps-who">${esc(p.cast[l.who] || `Người ${l.who + 1}`)}</span>
             <span class="ps-vi">${esc(l.vi)}</span>
             <span class="ps-p">${esc(l.p)}</span>
@@ -1791,11 +1821,21 @@ function renderReadStep(body, sess) {
       <button class="btn ghost" type="button" id="btn-read-slow">${icon('headphones', 17)} Nghe chậm</button>
       <button class="btn ghost" type="button" id="btn-read-blind">${icon(blind ? 'eye' : 'eyeOff', 17)} ${blind ? 'Hiện chữ' : 'Ẩn chữ'}</button>
     </div>
+    <p class="hint" id="read-voice-note"></p>
     ${linesHtml}
     <div class="sess-foot">
       <button class="btn lg" type="button" id="btn-read-next">Nghe xong rồi — nhại theo ${icon('arrowRight', 18)}</button>
     </div>
   `;
+
+  if (S.settings.passageOffline !== false) {
+    localVoiceAvailable().then((ok) => {
+      const note = body.querySelector('#read-voice-note');
+      if (ok && note && body.isConnected) {
+        note.textContent = 'Đang dùng giọng offline miễn phí cho đoạn này — không tốn lượt Gemini.';
+      }
+    });
+  }
 
   body.querySelector('#btn-read-all')?.addEventListener('click', (e) => playPassage(sess, e.currentTarget));
   body.querySelector('#btn-read-slow')?.addEventListener('click', (e) => playPassage(sess, e.currentTarget, { rateMul: 0.78 }));
@@ -1852,8 +1892,8 @@ function renderPassageShadowStep(body, sess) {
       <p class="shadow-p">${esc(line.p)}</p>
       <p class="shadow-k">${esc(line.k)}</p>
       <div class="shadow-keys">
-        <button class="say-btn" type="button" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" aria-label="Nghe câu này">${icon('volume', 26)}</button>
-        <button class="say-btn" type="button" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" data-rate="0.72" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
+        <button class="say-btn" type="button" data-passage="1" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" aria-label="Nghe câu này">${icon('volume', 26)}</button>
+        <button class="say-btn" type="button" data-passage="1" data-say="${esc(speakLineText(line))}" data-voice="${esc(passageVoice(line))}" data-rate="0.72" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
         ${canMic ? `<button class="mic-btn" type="button" id="btn-mic" aria-label="Nói theo và chấm thử">${icon('mic', 26)}</button>` : ''}
       </div>
       <div id="mic-out"></div>
@@ -3160,7 +3200,7 @@ function setupLocalVoiceBox(root) {
     }
     if (!knownCached) {
       box.innerHTML = `<div class="set-row"><button class="btn sm soft" type="button" data-local-get>${icon('download', 15)} Tải giọng offline (~${LOCAL_TTS_MB} MB)</button></div>
-        <p class="hint" style="margin:6px 0 0">Giọng nữ Khmer đọc tự nhiên, <b>miễn phí và không giới hạn lượt</b> — Sala tự chuyển sang dùng khi giọng Gemini hết lượt hoặc chưa có khoá. Tải một lần, sau đó đọc được cả khi không có mạng; không cần khoá Gemini.</p>`;
+        <p class="hint" style="margin:6px 0 0">Giọng nữ Khmer đọc tự nhiên, <b>miễn phí và không giới hạn lượt</b> — dùng cho Đọc nhại để tiết kiệm lượt Gemini, và tự chuyển sang khi giọng Gemini hết lượt hoặc chưa có khoá. Tải một lần, sau đó đọc được cả khi không có mạng; không cần khoá Gemini.</p>`;
       box.querySelector('[data-local-get]')?.addEventListener('click', startDownload);
       return;
     }
@@ -3169,11 +3209,29 @@ function setupLocalVoiceBox(root) {
       : previewBusy
         ? `${icon('refresh', 15)} Đang tạo giọng…`
         : `${icon('volume', 15)} Nghe thử`;
-    box.innerHTML = `<div class="set-row">
+    const passageOn = S.settings.passageOffline !== false;
+    const passageRow = hasAI()
+      ? `<div class="chip-row" style="margin-bottom:8px"><button class="chip ${passageOn ? 'on' : ''}" type="button" data-passage-offline>${passageOn ? 'Đang bật' : 'Đang tắt'}: Đọc nhại dùng giọng offline</button></div>
+        <p class="hint" style="margin:0 0 8px">${
+          passageOn
+            ? 'Đọc nhại (Nghe cả đoạn, Nghe chậm, từng dòng, Nhại theo) dùng giọng offline — miễn phí, không tốn lượt Gemini.'
+            : 'Đọc nhại đang dùng giọng Gemini (tốn lượt); giọng offline chỉ dùng khi Gemini hết lượt hoặc chưa có khoá.'
+        }</p>`
+      : '';
+    box.innerHTML = `${passageRow}<div class="set-row">
         <button class="btn sm soft" type="button" data-local-preview ${previewBusy ? 'disabled' : ''}>${pLabel}</button>
         <button class="btn sm ghost" type="button" data-local-remove>${icon('trash', 15)} Xoá giọng offline</button>
       </div>
-      <p class="hint" style="margin:6px 0 0">Đã sẵn sàng — tự dùng khi giọng Gemini hết lượt hoặc chưa có khoá, kể cả khi không có mạng. Một giọng nữ duy nhất; đoạn hội thoại đọc nhại offline dùng chung giọng này.</p>`;
+      <p class="hint" style="margin:6px 0 0">${
+        hasAI()
+          ? 'Đã sẵn sàng — đọc được cả khi không có mạng. Câu lẻ dùng giọng Gemini khi còn lượt, hết lượt tự chuyển sang giọng offline.'
+          : 'Đã sẵn sàng — đọc được cả khi không có mạng và không cần khoá Gemini.'
+      } Một giọng nữ duy nhất; đoạn đọc nhại offline dùng chung giọng này.</p>`;
+    box.querySelector('[data-passage-offline]')?.addEventListener('click', () => {
+      S.settings.passageOffline = !(S.settings.passageOffline !== false);
+      persist();
+      render();
+    });
     const pbtn = box.querySelector('[data-local-preview]');
     if (previewBusy) pbtn?.querySelector('svg')?.classList.add('spin');
     pbtn?.addEventListener('click', () => togglePreview());

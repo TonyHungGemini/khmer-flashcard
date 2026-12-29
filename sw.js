@@ -1,4 +1,4 @@
-const VERSION = 'sala-v5';
+const VERSION = 'sala-v6';
 const TTS_CACHE = 'sala-tts-v2';
 const LOCAL_TTS_CACHE = 'sala-local-tts-v1';
 
