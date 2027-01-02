@@ -1,6 +1,6 @@
 {
   "name": "sala-khmer",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "private": true,
   "type": "module",
   "description": "Sala — Tiếng Khmer mỗi ngày: PWA học 390 câu tiếng Khmer theo lộ trình 65 ngày, có sẵn giọng neural Microsoft (Sreymom/Piseth) không cần khoá, giọng Gemini và giọng Khmer offline miễn phí.",

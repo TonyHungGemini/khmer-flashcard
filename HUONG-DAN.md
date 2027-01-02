@@ -13,7 +13,7 @@ PWA học 390 câu tiếng Khmer thực dụng (65 ngày × 6 câu/ngày) với 
 ## Tính năng chính
 
 1. **Hôm nay** — mỗi ngày một buổi học 6 câu mới, gồm các bước:
-   - **Làm quen**: lật thẻ xem phiên âm bồi, chữ Khmer, nghĩa; nghe đọc; đánh dấu “Thuộc rồi” / “Chưa thuộc”.
+   - **Làm quen**: lật thẻ xem phiên âm bồi, chữ Khmer, nghĩa; nghe đọc; vuốt trái/phải (hoặc bấm mũi tên) để qua lại giữa các thẻ; đánh dấu “Thuộc rồi” / “Chưa thuộc”.
    - **Nghe & chọn nghĩa**: nghe câu Khmer rồi chọn nghĩa tiếng Việt đúng (3 lựa chọn).
    - **Nhại theo**: nghe mẫu rồi nhại; có thể bấm micro để máy so khớp (trình duyệt hỗ trợ nhận giọng nói).
    - **Gặp lại**: ôn nhanh các câu đến hạn (nếu có).

@@ -1429,6 +1429,11 @@ function renderLearnStep(body, sess) {
         </div>
       </div>
     </div>
+    ${queue.length > 1 ? `<div class="fc-nav">
+      <button class="icon-btn" type="button" id="btn-fc-prev" aria-label="Thẻ trước">${icon('chevronLeft', 20)}</button>
+      <span class="fc-nav-hint">Vuốt trái/phải để chuyển thẻ</span>
+      <button class="icon-btn" type="button" id="btn-fc-next" aria-label="Thẻ kế tiếp">${icon('chevronRight', 20)}</button>
+    </div>` : ''}
     ${revealed ? `<div class="fc-explain"><button class="linklike" type="button" id="btn-explain">${icon('sparkle', 15)} Hỏi Sokha về câu này</button></div>
     <div class="fc-actions">
       <div class="row">
@@ -1454,18 +1459,89 @@ function renderLearnStep(body, sess) {
     }
   };
   const fc = body.querySelector('#fc');
+  const fcLen = queue.length;
+  const goCard = (dir) => {
+    if (fcLen < 2) return;
+    stopVoice();
+    touchElapsed(sess);
+    sess.learn.idx = (sess.learn.idx + dir + fcLen) % fcLen;
+    sess.learn.revealed = false;
+    persist();
+    renderSession();
+  };
   if (fc) {
+    let ptr = null;
+    let suppressClick = false;
+    fc.addEventListener('pointerdown', (e) => {
+      if (fcLen < 2 || e.target.closest('button')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      suppressClick = false;
+      ptr = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, moved: false, swiping: false };
+    });
+    fc.addEventListener('pointermove', (e) => {
+      if (!ptr || e.pointerId !== ptr.id) return;
+      const cx = e.clientX - ptr.x0;
+      const cy = e.clientY - ptr.y0;
+      if (!ptr.moved) {
+        if (Math.abs(cx) < 6 && Math.abs(cy) < 6) return;
+        ptr.moved = true;
+        ptr.swiping = Math.abs(cx) > Math.abs(cy);
+        if (ptr.swiping) {
+          try { fc.setPointerCapture(e.pointerId); } catch {}
+          fc.classList.add('dragging');
+        }
+      }
+      if (!ptr.swiping) return;
+      e.preventDefault();
+      ptr.dx = cx;
+      fc.style.transform = `translateX(${cx}px)`;
+      fc.style.opacity = String(Math.max(0.35, 1 - Math.abs(cx) / 340));
+    });
+    const endDrag = (e) => {
+      if (!ptr || e.pointerId !== ptr.id) return;
+      const p = ptr;
+      ptr = null;
+      if (!p.moved) return;
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 350);
+      if (!p.swiping) return;
+      fc.classList.remove('dragging');
+      if (Math.abs(p.dx) >= 60) {
+        const dir = p.dx > 0 ? -1 : 1;
+        fc.style.transition = 'transform 0.16s ease-out, opacity 0.16s ease-out';
+        fc.style.transform = `translateX(${dir * 340}px)`;
+        fc.style.opacity = '0';
+        setTimeout(() => {
+          if (document.body.contains(fc)) goCard(dir);
+        }, 160);
+      } else {
+        fc.style.transition = 'transform 0.22s ease, opacity 0.22s ease';
+        fc.style.transform = '';
+        fc.style.opacity = '';
+        setTimeout(() => {
+          if (document.body.contains(fc)) fc.style.transition = '';
+        }, 230);
+      }
+    };
+    fc.addEventListener('pointerup', endDrag);
+    fc.addEventListener('pointercancel', endDrag);
     fc.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
+      if (suppressClick) { suppressClick = false; return; }
       flip();
     });
     fc.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         flip();
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goCard(e.key === 'ArrowRight' ? 1 : -1);
       }
     });
   }
+  body.querySelector('#btn-fc-prev')?.addEventListener('click', () => goCard(-1));
+  body.querySelector('#btn-fc-next')?.addEventListener('click', () => goCard(1));
   if (revealed) {
     body.querySelector('#btn-know')?.addEventListener('click', () => rateLearn(curIdx, true));
     body.querySelector('#btn-again')?.addEventListener('click', () => rateLearn(curIdx, false));
@@ -1477,7 +1553,8 @@ function rateLearn(idx, known) {
   const sess = S.session;
   if (!sess || !sess.learn || sess.queue[sess.learn.idx] !== idx) return;
   touchElapsed(sess);
-  rateCard(S, idx, known, todayStr());
+  const prevRating = sess.learn.ratings[idx];
+  if (prevRating !== known) rateCard(S, idx, known, todayStr());
   sess.learn.ratings[idx] = known;
   if (!known && !sess.learn.requeued[idx]) {
     sess.learn.requeued[idx] = true;
@@ -3728,7 +3805,7 @@ function openSettings(section = '') {
         <div class="set-card about-card">
           <div class="about-brand">
             <span class="brand-logo">${icon('angkor', 24)}</span>
-            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.5.0 · Tony Studio</em></div>
+            <div><b>Sala — Tiếng Khmer mỗi ngày</b><em>Bản 2.5.1 · Tony Studio</em></div>
           </div>
           <p>Dựa trên bộ 210 câu thực dụng của <b>Khmer Bồi</b> (Tony Studio), nâng cấp thành lộ trình 65 ngày với 390 câu: chào hỏi, làm vườn, lương, đi chợ — thêm kinh doanh &amp; cuộc sống, lật thẻ, nghe &amp; chọn nghĩa, nhại theo, gặp lại theo nhịp 1–3–7–14 ngày, 12 đoạn đọc nhại dài, Sổ tay cá nhân và gia sư Sokha.</p>
           <p>Chủ đề mở rộng biên soạn theo khung các nguồn dạy tiếng Khmer uy tín: Basic Khmer (MSU), FSI Cambodian Basic Course, Peace Corps Khmer và Preply.</p>

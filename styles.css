@@ -973,7 +973,29 @@ body.in-session #main {
   perspective: 1400px;
   cursor: pointer;
   outline: none;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+.fc.dragging {
+  cursor: grabbing;
+}
+
+.fc-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.fc-nav-hint {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-3);
+  text-align: center;
 }
 
 .fc:focus-visible .fc-face {
