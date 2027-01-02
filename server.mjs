@@ -19,6 +19,7 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
+  '.mp3': 'audio/mpeg',
   '.woff2': 'font/woff2',
 };
 

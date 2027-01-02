@@ -1,5 +1,6 @@
 import { AIError } from './ai.js';
 import { shortHash } from './text.js';
+import { EDGE_CLIPS } from './edgeclips.data.js';
 
 export const AZURE_VOICE_REV = 1;
 export const DEFAULT_AZURE_VOICE = 'km-KH-SreymomNeural';
@@ -51,6 +52,70 @@ export function azurePartnerVoice(id) {
 export function azureCacheKey(text, voice) {
   const t = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
   return `azure|${normalizeAzureVoice(voice)}|${shortHash(t)}`;
+}
+
+const BUNDLED = new Map(
+  Object.entries(EDGE_CLIPS || {}).map(([voice, hashes]) => [voice, new Set(Array.isArray(hashes) ? hashes : [])])
+);
+
+function parseCacheKey(key) {
+  const m = /^azure\|([^|]+)\|([0-9a-z]+)$/.exec(String(key || ''));
+  return m ? { voice: m[1], hash: m[2] } : null;
+}
+
+/** Số clip giọng neural Microsoft đã đóng gói sẵn trong app (không cần khoá Azure). */
+export function azureBundleSize() {
+  let n = 0;
+  for (const set of BUNDLED.values()) n += set.size;
+  return n;
+}
+
+/** Khoá cache này có clip đóng gói sẵn trong app không. */
+export function azureClipBundled(key) {
+  const p = parseCacheKey(key);
+  return !!(p && BUNDLED.get(p.voice)?.has(p.hash));
+}
+
+/** Đường dẫn tương đối của clip đóng gói sẵn, hoặc '' nếu không có. */
+export function azureBundledClipPath(key) {
+  const p = parseCacheKey(key);
+  if (!p || !BUNDLED.get(p.voice)?.has(p.hash)) return '';
+  return `audio/edge/${p.voice}/${p.hash}.mp3`;
+}
+
+/** Tải clip giọng neural đã đóng gói sẵn trong máy (cùng giọng km-KH của Microsoft, không cần khoá). */
+export async function azureBundledTts({ key, timeoutMs = 15000, signal, fetchImpl = fetch } = {}) {
+  const rel = azureBundledClipPath(key);
+  if (!rel) throw new AIError('nokey', 'Câu này chưa có giọng lưu sẵn trong máy.');
+  if (signal?.aborted) throw new AIError('aborted', 'Đã dừng.');
+  const url = typeof document !== 'undefined' && document.baseURI ? new URL(rel, document.baseURI).href : rel;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort('timeout'), timeoutMs);
+  const onAbort = () => ctrl.abort('external');
+  if (signal) {
+    if (signal.aborted) ctrl.abort('external');
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const notLoaded = new AIError('bundle', 'Chưa tải được giọng về máy — cần mạng cho lần đầu nghe câu này.');
+  let buf;
+  try {
+    const res = await fetchImpl(url, { signal: ctrl.signal });
+    if (!res || !res.ok) throw notLoaded;
+    buf = await res.arrayBuffer();
+  } catch (e) {
+    if (signal?.aborted) throw new AIError('aborted', 'Đã dừng.');
+    if (e?.code === 'bundle') throw e;
+    throw notLoaded;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+  if (!buf || buf.byteLength < 64) throw new AIError('empty', 'Giọng chưa sinh ra được. Thử lại nhé.');
+  const p = parseCacheKey(key);
+  const blob = new Blob([buf], { type: 'audio/mpeg' });
+  blob.azureVoice = normalizeAzureVoice(p?.voice);
+  blob.azureRegion = 'bundled';
+  return blob;
 }
 
 export function azureSsml(text, voice = DEFAULT_AZURE_VOICE) {

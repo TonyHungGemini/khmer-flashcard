@@ -1,4 +1,4 @@
-const VERSION = 'sala-v8';
+const VERSION = 'sala-v9';
 const TTS_CACHE = 'sala-tts-v2';
 const LOCAL_TTS_CACHE = 'sala-local-tts-v1';
 
@@ -15,6 +15,7 @@ const SHELL = [
   './js/ai.js',
   './js/tts.js',
   './js/azure.js',
+  './js/edgeclips.data.js',
   './js/localtts.js',
   './js/localtts.worker.js',
   './js/speech.js',
@@ -95,6 +96,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes('/__tts/')) return;
   if (url.pathname.includes('/__local-tts/')) return;
+  if (url.pathname.includes('/audio/edge/')) return;
   if (req.mode === 'navigate') {
     event.respondWith(networkFirst(req));
     return;

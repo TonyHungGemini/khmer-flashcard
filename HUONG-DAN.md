@@ -20,7 +20,7 @@ PWA học 390 câu tiếng Khmer thực dụng (65 ngày × 6 câu/ngày) với 
    - **Sổ tay**: chọn câu muốn giữ lại để ôn tiếp.
 2. **Lộ trình** — 65 ngày theo chủ đề (40 nhóm câu), lọc theo nhóm câu, mở chi tiết từng ngày, ôn nhanh: đến hạn / câu chưa thuộc / trộn ngẫu nhiên.
 3. **Đọc nhại** — 12 đoạn hội thoại dài (6 đoạn kinh doanh, 6 đoạn cuộc sống), ghép từ các câu trong bộ câu và vài câu nối ngắn, lọc theo chủ đề:
-   - **Đọc đoạn**: nghe cả đoạn hoặc nghe chậm; chạm từng dòng để nghe lại; bật **Ẩn chữ** để luyện tai (chạm để hiện chữ). Khi có khoá Azure, hai vai được đọc bằng hai giọng neural khác nhau và phát từ cache.
+   - **Đọc đoạn**: nghe cả đoạn hoặc nghe chậm; chạm từng dòng để nghe lại; bật **Ẩn chữ** để luyện tai (chạm để hiện chữ). Hai vai được đọc bằng hai giọng neural khác nhau (Sreymom/Piseth) — có sẵn trong app, không cần khoá.
    - **Nhại theo từng câu**: nghe câu mẫu, nghe chậm, nói theo và bấm micro để máy chấm thử; lưu câu hay vào Sổ tay (đánh dấu “Từ đoạn đọc”).
    - Đọc xong một đoạn được đánh dấu **Đã đọc** (không tính thay buổi học của ngày, không làm mất chuỗi ngày).
    - Cuối trang có phần **Nguồn tham khảo** ghi rõ các tài liệu đã dùng để biên soạn.
@@ -30,18 +30,19 @@ PWA học 390 câu tiếng Khmer thực dụng (65 ngày × 6 câu/ngày) với 
    - **Tình huống AI**: tạo hội thoại thực dụng 5–6 lượt cho 6 tình huống (chào hỏi, nhận việc, hỏi lương, xin nghỉ ốm, đi chợ, chỉ đường); lưu cả tình huống vào Sổ tay.
    - **Hỏi Sokha về câu này**: giải thích từng phần, khi nào dùng, câu tương tự, mẹo nhớ (hiện khi bấm trong thẻ bài học).
 6. **Hành trình** — vườn sen lớn dần theo chuỗi ngày học, thống kê 14 ngày qua, tiến độ theo chủ đề, lời nhắn mỗi ngày.
-7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (30 giọng nam/nữ, mặc định **Sulafat**), **giọng neural Microsoft Azure cho tiếng Khmer** (Sreymom/Piseth, tạo sẵn toàn bộ giọng một lần), tốc độ đọc, giọng hệ thống, **giọng Khmer offline miễn phí** (tải một lần), tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
+7. **Cài đặt** — khoá Gemini, mô hình, giọng đọc Gemini (30 giọng nam/nữ, mặc định **Sulafat**), **giọng neural Microsoft cho tiếng Khmer** (Sreymom/Piseth, có sẵn 461 câu trong app, tải sẵn về máy một lần), tốc độ đọc, giọng hệ thống, **giọng Khmer offline miễn phí** (tải một lần), tên & mục tiêu, sao lưu / nhập dữ liệu, cài vào màn hình chính, xoá dữ liệu học.
 
 ## Giọng đọc tiếng Khmer
 
 Thứ tự ưu tiên khi bấm loa:
 
-1. **Giọng neural Microsoft Azure** (tự nhiên nhất, miễn phí 500 nghìn ký tự/tháng) — bật trong **Cài đặt → Nghe & phát âm → Giọng Microsoft Azure**.
+1. **Giọng neural Microsoft** (tự nhiên nhất, miễn phí, có sẵn trong app) — **Cài đặt → Nghe & phát âm → Giọng Microsoft neural**.
    - Hai giọng tiếng Khmer: **Sreymom** (nữ, tươi rõ chữ) và **Piseth** (nam, trầm điềm đạm). Đoạn đọc nhại dùng hai giọng cho vai A/B nên nghe như hai người thật nói chuyện.
-   - Lấy khoá miễn phí: vào **portal.azure.com** → *Create a resource* → tìm **Speech** → tạo resource mức **Free F0** (không cần thẻ) → mở **Keys and Endpoint** → copy **Key 1** và xem **Location/Region** → dán khoá vào Sala, chọn vùng, bấm **Nghe thử**.
-   - **Tạo sẵn toàn bộ giọng**: bấm một lần để Sala tổng hợp sẵn 390 câu + 132 dòng đọc nhại (thành **461 đoạn riêng biệt, ~8,3 nghìn ký tự ≈ 2%** mức 500 nghìn ký tự/tháng) rồi lưu vào Cache Storage. Từ đó mọi nút nghe phát **từ cache, tức thì, không tốn lượt Gemini**; có thanh tiến độ, dừng giữa chừng được và lần sau chạy tiếp phần còn lại.
-   - Nút **“Đang bật: ưu tiên giọng Azure”** (mặc định bật khi đã có khoá) cho phép tắt để Sala dùng lại thứ tự Gemini → offline. Trong mục **Giọng Khmer offline**, dòng ghi chú cũng cho biết đoạn đọc nhại đang dùng giọng nào.
-   - Khoá Azure chỉ nằm trong `localStorage` trên máy bạn và **không** đi vào tệp sao lưu. Nếu Azure lỗi (sai khoá/vùng, vượt hạn mức, mất mạng), Sala báo một lần rồi tự chuyển sang giọng tiếp theo và tạm nghỉ Azure 5 phút.
+   - Toàn bộ 390 câu + 132 dòng đọc nhại (441 câu riêng biệt) đã được tạo sẵn cho cả hai giọng bằng kênh Edge TTS của Microsoft (cùng hai giọng `km-KH-SreymomNeural`, `km-KH-PisethNeural`) và đóng gói trong app (`audio/edge/`) — **không cần khoá, không giới hạn lượt**.
+   - **Tải sẵn toàn bộ giọng**: bấm một lần để lưu đủ 461 đoạn vào Cache Storage (`sala-tts-v2`); sau đó mọi nút nghe phát tức thì, kể cả khi không có mạng. Có thanh tiến độ, dừng giữa chừng được và lần sau chạy tiếp phần còn lại.
+   - Nút **“Đang bật: ưu tiên giọng neural Microsoft”** (mặc định bật) cho phép tắt để Sala dùng lại thứ tự Gemini → offline. Trong mục **Giọng Khmer offline**, dòng ghi chú cũng cho biết đoạn đọc nhại đang dùng giọng nào.
+   - Ô **Khoá Azure Speech (không bắt buộc)**: chỉ cần khi muốn Sala tự tạo giọng cho câu mới ngoài 461 câu có sẵn (ví dụ câu do gia sư AI soạn). Khoá chỉ nằm trong `localStorage` trên máy bạn và **không** đi vào tệp sao lưu. Nếu Azure lỗi (sai khoá/vùng, vượt hạn mức, mất mạng), Sala báo một lần rồi tự chuyển sang giọng tiếp theo và tạm nghỉ 5 phút.
+   - Tạo lại toàn bộ clip: `node tools/gen-edge-clips.mjs` (cần Python có gói `edge-tts`; bỏ qua clip đã có, thêm `--force` để tạo lại từ đầu).
 2. **Giọng Gemini TTS** (khi đã có khoá AI) — 30 giọng con người của Gemini 3.8 Flash TTS (nam/nữ), mặc định **Sulafat** (ấm áp, gần gũi).
    - Trong 12 đoạn đọc nhại, cả đoạn được đọc trong **một lượt hai giọng** (giọng bạn chọn cho vai chính + một giọng khác cho vai còn lại, ví dụ Sulafat & Orus) nên hai nhân vật tách nhau rõ và giọng không bị đổi giữa các câu.
    - Bấm từng dòng hoặc nghe chậm: âm thanh đã lưu được phát lại; dòng mới dùng đúng giọng của nhân vật nói dòng đó.
@@ -104,7 +105,9 @@ js/text.js            Tìm kiếm không dấu, so khớp phát âm, ngày thán
 js/store.js           Lưu trữ, chuyển dữ liệu cũ, SRS, thống kê, sao lưu
 js/ai.js              Gọi Gemini: trò chuyện, tình huống, giải thích câu
 js/tts.js             Gemini TTS → WAV (đơn giọng & hội thoại 2 giọng)
-js/azure.js           Giọng neural Microsoft Azure cho tiếng Khmer (SSML, cache, tạo sẵn)
+js/azure.js           Giọng neural Microsoft cho tiếng Khmer (khoá Azure tuỳ chọn, SSML, đọc clip đóng gói sẵn, cache)
+js/edgeclips.data.js  Danh sách clip đơn (shortHash) của hai giọng, sinh bởi tools/gen-edge-clips.mjs
+audio/edge/           Clip MP3 đã tạo sẵn (km-KH-SreymomNeural, km-KH-PisethNeural) — không cần khoá
 js/localtts.js        Giọng Khmer offline: tải/nạp model ONNX, chữ Khmer → token, ghép WAV
 js/localtts.worker.js Worker chạy VITS ONNX bằng onnxruntime-web (wasm)
 js/speech.js          Web Speech + giọng Google Dịch dự phòng, nhận giọng nói
@@ -114,7 +117,8 @@ sw.js                 Service worker
 manifest.webmanifest  Khai báo PWA
 server.mjs            Máy chủ tĩnh để chạy thử
 icons/                Biểu tượng SVG + PNG 192/512 + apple-touch-icon
-tests/                110 bài kiểm thử (node --test)
+tools/                Script Node/Python sinh lại clip giọng Edge TTS (gen-edge-clips.mjs, edge_gen.py)
+tests/                Bài kiểm thử (node --test)
 ```
 
 ## Nguồn tham khảo
@@ -128,7 +132,7 @@ Chủ đề kinh doanh & cuộc sống và cách ghép đoạn được biên so
 - **Khmer Talk School** — câu giao tiếp theo tình huống hằng ngày (tham khảo cách chọn chủ đề; không hiển thị link trong app).
 
 Giọng đọc:
-- **Microsoft Azure Speech** (giọng neural tiếng Khmer `km-KH-SreymomNeural`, `km-KH-PisethNeural`, mức miễn phí F0 500 nghìn ký tự/tháng): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/text-to-speech
+- **Microsoft Edge TTS / Azure Speech** (giọng neural tiếng Khmer `km-KH-SreymomNeural`, `km-KH-PisethNeural`; clip đóng gói sẵn sinh qua kênh Edge TTS miễn phí, khoá Azure Speech F0 tuỳ chọn cho câu mới): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/text-to-speech · https://github.com/rany2/edge-tts
 - **Gemini TTS** (30 giọng, ~10 lượt/ngày/mô hình ở mức miễn phí): https://ai.google.dev/gemini-api/docs/speech-generation
 - Giọng offline: https://huggingface.co/sengtha/khmer-tts-female-v2 · https://github.com/sengtha/iAny · https://github.com/microsoft/onnxruntime
 
